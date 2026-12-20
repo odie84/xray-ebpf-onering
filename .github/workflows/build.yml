@@ -1,0 +1,41 @@
+name: Build & Release xray-ebpf-onering (arm64)
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main, master ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.5'
+      - name: Fetch sing-box-ebpf & xray-onering (arm64)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p embed /tmp/dl
+          gh release download --repo reF1nd/sing-box-releases --pattern '*linux-arm64-musl.tar.gz' -D /tmp/dl
+          tar -xzf /tmp/dl/*.tar.gz -C /tmp/dl
+          find /tmp/dl -type f -name 'sing-box' -exec cp {} embed/sing-box-ebpf-arm64 \;
+          gh release download --repo jhopan/xray-onering --pattern '*arm64*onering*' -D embed
+          mv embed/*arm64*onering* embed/xray-onering-arm64
+          chmod +x embed/sing-box-ebpf-arm64 embed/xray-onering-arm64
+          ls -lh embed/
+      - name: Build single-binary xray-ebpf-onering (linux/arm64)
+        run: |
+          rm -rf go.mod go.sum
+          go mod init xray-ebpf-onering
+          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o xray-ebpf-onering-linux-arm64 .
+      - name: Publish to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.0-xray-ebpf-onering
+          name: Xray-eBPF-Onering (AArch64 Standalone)
+          files: xray-ebpf-onering-linux-arm64
+          make_latest: true
