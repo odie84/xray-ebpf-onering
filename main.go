@@ -60,7 +60,7 @@ func injectLocalSocksInbound(raw []byte) []byte {
 		cfg["fakedns"] = []interface{}{
 			map[string]interface{}{
 				"ipPool":   "198.18.0.0/15",
-				"poolSize": 65535,
+				"poolSize": 256,
 			},
 		}
 	}
@@ -190,7 +190,7 @@ func waitPortReady(addr string, maxWait time.Duration) {
 }
 
 func main() {
-	_ = os.Setenv("GOMEMLIMIT", "36MiB")
+	_ = os.Setenv("GOMEMLIMIT", "80MiB")
 	_ = os.Setenv("GOGC", "30")
 
 	args := append([]string{}, os.Args[1:]...)
