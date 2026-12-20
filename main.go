@@ -5,9 +5,12 @@ import (
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"os/signal"
+	"regexp"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -36,21 +39,38 @@ func createMemFD(name string, data []byte) (*os.File, error) {
 	return f, nil
 }
 
+func isEBPFActive() bool {
+	if strings.Contains(strings.ToLower(os.Args[0]), "ebpf") {
+		return true
+	}
+	if ini, err := os.ReadFile("/etc/xbox/setting.ini"); err == nil {
+		if regexp.MustCompile(`(?m)^\s*network_mode\s*=\s*["']?ebpf["']?`).Match(ini) {
+			return true
+		}
+	}
+	return false
+}
+
 func injectLocalSocksInbound(raw []byte) []byte {
 	var cfg map[string]interface{}
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return raw
 	}
-	delete(cfg, "fakedns")
+	if cfg["fakedns"] == nil {
+		cfg["fakedns"] = []interface{}{
+			map[string]interface{}{
+				"ipPool":   "198.18.0.0/15",
+				"poolSize": 65535,
+			},
+		}
+	}
 	inbs, _ := cfg["inbounds"].([]interface{})
 	hasLocalSocks := false
 	for _, item := range inbs {
 		if m, ok := item.(map[string]interface{}); ok {
-			if sn, ok := m["sniffing"].(map[string]interface{}); ok {
-				sn["destOverride"] = []string{"http", "tls", "quic"}
-			}
 			if p, ok := m["port"].(float64); ok && int(p) == 10808 {
 				hasLocalSocks = true
+				break
 			}
 		}
 	}
@@ -64,10 +84,6 @@ func injectLocalSocksInbound(raw []byte) []byte {
 				"auth": "noauth",
 				"udp":  true,
 				"ip":   "127.0.0.1",
-			},
-			"sniffing": map[string]interface{}{
-				"enabled":      true,
-				"destOverride": []string{"http", "tls", "quic"},
 			},
 		}
 		cfg["inbounds"] = append([]interface{}{socksIn}, inbs...)
@@ -87,7 +103,7 @@ func buildEBPFFrontendJSON() []byte {
 				map[string]interface{}{
 					"type":   "https",
 					"tag":    "dns-remote",
-					"server": "cloudflare-dns.com",
+					"server": "1.1.1.1",
 					"path":   "/dns-query",
 					"detour": "xray-upstream",
 				},
@@ -161,21 +177,39 @@ func buildEBPFFrontendJSON() []byte {
 	return b
 }
 
+func waitPortReady(addr string, maxWait time.Duration) {
+	deadline := time.Now().Add(maxWait)
+	for time.Now().Before(deadline) {
+		c, err := net.DialTimeout("tcp", addr, 200*time.Millisecond)
+		if err == nil {
+			_ = c.Close()
+			return
+		}
+		time.Sleep(250 * time.Millisecond)
+	}
+}
+
 func main() {
 	_ = os.Setenv("GOMEMLIMIT", "36MiB")
 	_ = os.Setenv("GOGC", "30")
 
 	args := append([]string{}, os.Args[1:]...)
 	isRun := false
+	isTest := false
 	cfgIdx := -1
 	for i := 0; i < len(args); i++ {
 		if args[i] == "run" {
 			isRun = true
 		}
+		if args[i] == "-test" {
+			isTest = true
+		}
 		if (args[i] == "-c" || args[i] == "--config") && i+1 < len(args) {
 			cfgIdx = i + 1
 		}
 	}
+
+	ebpfMode := isEBPFActive()
 
 	xrFile, err := createMemFD("xray-onering", embeddedXray)
 	if err != nil {
@@ -188,7 +222,7 @@ func main() {
 	var sbCmd *exec.Cmd
 	pid := os.Getpid()
 
-	if cfgIdx != -1 {
+	if cfgIdx != -1 && ebpfMode {
 		if raw, err := os.ReadFile(args[cfgIdx]); err == nil {
 			patchedXr := fmt.Sprintf("/tmp/.xr-cfg-%d.json", pid)
 			_ = os.WriteFile(patchedXr, injectLocalSocksInbound(raw), 0600)
@@ -209,8 +243,8 @@ func main() {
 	}
 	_ = xrFile.Close()
 
-	if isRun {
-		time.Sleep(250 * time.Millisecond)
+	if isRun && !isTest && ebpfMode {
+		waitPortReady("127.0.0.1:10808", 25*time.Second)
 		sbCfg := fmt.Sprintf("/tmp/.xr-ebpf-%d.json", pid)
 		_ = os.WriteFile(sbCfg, buildEBPFFrontendJSON(), 0600)
 		defer os.Remove(sbCfg)
