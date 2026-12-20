@@ -28,7 +28,7 @@ jobs:
           gh release download --repo reF1nd/sing-box-releases --pattern '*linux-arm64-musl.tar.gz' -D /tmp/dl
           tar -xzf /tmp/dl/*.tar.gz -C /tmp/dl
           find /tmp/dl -type f -name 'sing-box' -exec cp {} embed/sing-box-ebpf-arm64 \;
-          (cd xray-or-repo && bash build.sh linux-arm64)
+          (cd xray-or-repo && bash build.sh --ver v26.6.22 linux-arm64)
           find xray-or-repo/dist -type f -name '*arm64*' -exec cp {} embed/xray-onering-arm64 \;
           rm -rf xray-or-repo
           chmod +x embed/sing-box-ebpf-arm64 embed/xray-onering-arm64
