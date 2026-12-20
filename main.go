@@ -41,13 +41,16 @@ func injectLocalSocksInbound(raw []byte) []byte {
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		return raw
 	}
+	delete(cfg, "fakedns")
 	inbs, _ := cfg["inbounds"].([]interface{})
 	hasLocalSocks := false
 	for _, item := range inbs {
 		if m, ok := item.(map[string]interface{}); ok {
+			if sn, ok := m["sniffing"].(map[string]interface{}); ok {
+				sn["destOverride"] = []string{"http", "tls", "quic"}
+			}
 			if p, ok := m["port"].(float64); ok && int(p) == 10808 {
 				hasLocalSocks = true
-				break
 			}
 		}
 	}
@@ -61,6 +64,10 @@ func injectLocalSocksInbound(raw []byte) []byte {
 				"auth": "noauth",
 				"udp":  true,
 				"ip":   "127.0.0.1",
+			},
+			"sniffing": map[string]interface{}{
+				"enabled":      true,
+				"destOverride": []string{"http", "tls", "quic"},
 			},
 		}
 		cfg["inbounds"] = append([]interface{}{socksIn}, inbs...)
