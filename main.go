@@ -382,7 +382,16 @@ func restartXrayProcess(baseArgs []string, newCfg string) {
 func startYacdBridge(baseArgs []string) {
 	mux := http.NewServeMux()
 
-	uiDirs := []string{"/www/xbox/yacd", "/etc/xbox/yacd", "/etc/xbox/ui"}
+	mux.HandleFunc("/", withCORS(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"hello": "clash"})
+	}))
+
+	uiDirs := []string{"/www/ui", "/www/xbox/yacd", "/etc/xbox/yacd", "/etc/xbox/ui"}
 	for _, d := range uiDirs {
 		if st, err := os.Stat(d); err == nil && st.IsDir() {
 			fs := http.StripPrefix("/ui", http.FileServer(http.Dir(d)))
@@ -403,242 +412,254 @@ func startYacdBridge(baseArgs []string) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"version": "Xray-eBPF-OneRing", "premium": true})
 	}))
 
-mux.HandleFunc("/configs", withCORS(func(w http.ResponseWriter, r *http.Request) {
-w.Header().Set("Content-Type", "application/json")
-if r.Method == http.MethodPatch || r.Method == http.MethodPut {
-w.WriteHeader(http.StatusNoContent)
-return
+	mux.HandleFunc("/configs", withCORS(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodPatch || r.Method == http.MethodPut {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"port": 0, "socks-port": 0, "redir-port": 0, "tproxy-port": 0, "mixed-port": 0,
+			"allow-lan": true, "mode": "Rule", "log-level": "info",
+		})
+	}))
+
+	mux.HandleFunc("/proxies", withCORS(func(w http.ResponseWriter, r *http.Request) {
+		cfgMu.RLock()
+		list := append([]OutboundInfo(nil), outboundList...)
+		sel := selectedTag
+		cfgMu.RUnlock()
+
+		proxies := map[string]any{}
+		var allNames []string
+		for _, ob := range list {
+			allNames = append(allNames, ob.Tag)
+			proxies[ob.Tag] = map[string]any{
+				"name":    ob.Tag,
+				"type":    strings.ToUpper(ob.Proto),
+				"udp":     true,
+				"history": []any{},
+			}
+		}
+		if len(allNames) == 0 {
+			allNames = []string{"DIRECT"}
+		}
+		if sel == "" {
+			sel = allNames[0]
+		}
+		proxies["DIRECT"] = map[string]any{"name": "DIRECT", "type": "Direct", "udp": true, "history": []any{}}
+		proxies["PROXY"] = map[string]any{
+			"name":    "PROXY",
+			"type":    "Selector",
+			"now":     sel,
+			"all":     allNames,
+			"udp":     true,
+			"history": []any{},
+		}
+		proxies["GLOBAL"] = map[string]any{
+			"name":    "GLOBAL",
+			"type":    "Selector",
+			"now":     sel,
+			"all":     append(append([]string(nil), allNames...), "DIRECT"),
+			"udp":     true,
+			"history": []any{},
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"proxies": proxies})
+	}))
+
+	mux.HandleFunc("/proxies/", withCORS(func(w http.ResponseWriter, r *http.Request) {
+		trimmed := strings.TrimPrefix(r.URL.Path, "/proxies/")
+		if strings.HasSuffix(trimmed, "/delay") {
+			rawName := strings.TrimSuffix(trimmed, "/delay")
+			name, _ := url.PathUnescape(rawName)
+			cfgMu.RLock()
+			var target OutboundInfo
+			for _, ob := range outboundList {
+				if ob.Tag == name {
+					target = ob
+					break
+				}
+			}
+			cfgMu.RUnlock()
+
+			delay := 0
+			if target.Address != "" && target.Port > 0 {
+				t0 := time.Now()
+				c, err := net.DialTimeout("tcp", net.JoinHostPort(target.Address, strconv.Itoa(target.Port)), 3*time.Second)
+				if err == nil {
+					_ = c.Close()
+					delay = int(time.Since(t0).Milliseconds())
+					if delay < 1 {
+						delay = 1
+					}
+				}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			if delay == 0 {
+				w.WriteHeader(http.StatusGatewayTimeout)
+				_ = json.NewEncoder(w).Encode(map[string]any{"message": "timeout"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"delay": delay})
+			return
+		}
+
+		if r.Method == http.MethodPut {
+			var body struct {
+				Name string
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.Name != "" {
+				cfgMu.Lock()
+				newCfg, newList, act := buildRuntimeConfig(origCfgPath, body.Name)
+				runCfgPath = newCfg
+				outboundList = newList
+				selectedTag = act
+				cfgMu.Unlock()
+				go restartXrayProcess(baseArgs, newCfg)
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+
+	var prevUp, prevDown uint64
+	var statMu sync.Mutex
+	mux.HandleFunc("/traffic", withCORS(func(w http.ResponseWriter, r *http.Request) {
+		upgradeAndStreamWS(w, r, func() []byte {
+			u, d := queryXrayTraffic()
+			statMu.Lock()
+			var du, dd uint64
+			if prevUp > 0 && u >= prevUp {
+				du = u - prevUp
+			}
+			if prevDown > 0 && d >= prevDown {
+				dd = d - prevDown
+			}
+			prevUp, prevDown = u, d
+			statMu.Unlock()
+			b, _ := json.Marshal(map[string]uint64{"up": du, "down": dd})
+			return b
+		})
+	}))
+
+	mux.HandleFunc("/memory", withCORS(func(w http.ResponseWriter, r *http.Request) {
+		upgradeAndStreamWS(w, r, func() []byte {
+			b, _ := json.Marshal(map[string]uint64{"inuse": getUsedMemBytes(), "oslimit": 0})
+			return b
+		})
+	}))
+
+	mux.HandleFunc("/connections", withCORS(func(w http.ResponseWriter, r *http.Request) {
+		upgradeAndStreamWS(w, r, func() []byte {
+			u, d := queryXrayTraffic()
+			b, _ := json.Marshal(map[string]any{
+				"downloadTotal": d,
+				"uploadTotal":   u,
+				"connections":   []any{},
+			})
+			return b
+		})
+	}))
+
+	mux.HandleFunc("/rules", withCORS(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"rules": []any{}})
+	}))
+
+	mux.HandleFunc("/providers/proxies", withCORS(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"providers": map[string]any{}})
+	}))
+
+	srv := &http.Server{
+		Addr:              ":9090",
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+	}
+	go func() {
+		_ = srv.ListenAndServe()
+	}()
 }
-_ = json.NewEncoder(w).Encode(map[string]any{
-"port": 0, "socks-port": 0, "redir-port": 0, "tproxy-port": 0, "mixed-port": 0,
-"allow-lan": true, "mode": "Rule", "log-level": "info",
-})
-}))
-mux.HandleFunc("/proxies", withCORS(func(w http.ResponseWriter, r *http.Request) {
-cfgMu.RLock()
-list := append([]OutboundInfo(nil), outboundList...)
-sel := selectedTag
-cfgMu.RUnlock()
-proxies := map[string]any{}
-var allNames []string
-for _, ob := range list {
-allNames = append(allNames, ob.Tag)
-proxies[ob.Tag] = map[string]any{
-"name":    ob.Tag,
-"type":    strings.ToUpper(ob.Proto),
-"udp":     true,
-"history": []any{},
-}
-}
-if len(allNames) == 0 {
-allNames = []string{"DIRECT"}
-}
-if sel == "" {
-sel = allNames[0]
-}
-proxies["DIRECT"] = map[string]any{"name": "DIRECT", "type": "Direct", "udp": true, "history": []any{}}
-proxies["PROXY"] = map[string]any{
-"name":    "PROXY",
-"type":    "Selector",
-"now":     sel,
-"all":     allNames,
-"udp":     true,
-"history": []any{},
-}
-proxies["GLOBAL"] = map[string]any{
-"name":    "GLOBAL",
-"type":    "Selector",
-"now":     sel,
-"all":     append(append([]string(nil), allNames...), "DIRECT"),
-"udp":     true,
-"history": []any{},
-}
-w.Header().Set("Content-Type", "application/json")
-_ = json.NewEncoder(w).Encode(map[string]any{"proxies": proxies})
-}))
-mux.HandleFunc("/proxies/", withCORS(func(w http.ResponseWriter, r *http.Request) {
-trimmed := strings.TrimPrefix(r.URL.Path, "/proxies/")
-if strings.HasSuffix(trimmed, "/delay") {
-rawName := strings.TrimSuffix(trimmed, "/delay")
-name, _ := url.PathUnescape(rawName)
-cfgMu.RLock()
-var target OutboundInfo
-for _, ob := range outboundList {
-if ob.Tag == name {
-target = ob
-break
-}
-}
-cfgMu.RUnlock()
-delay := 0
-if target.Address != "" && target.Port > 0 {
-t0 := time.Now()
-c, err := net.DialTimeout("tcp", net.JoinHostPort(target.Address, strconv.Itoa(target.Port)), 3*time.Second)
-if err == nil {
-_ = c.Close()
-delay = int(time.Since(t0).Milliseconds())
-if delay < 1 {
-delay = 1
-}
-}
-}
-w.Header().Set("Content-Type", "application/json")
-if delay == 0 {
-w.WriteHeader(http.StatusGatewayTimeout)
-_ = json.NewEncoder(w).Encode(map[string]any{"message": "timeout"})
-return
-}
-_ = json.NewEncoder(w).Encode(map[string]any{"delay": delay})
-return
-}
-if r.Method == http.MethodPut {
-var body struct {
-Name string
-}
-if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.Name != "" {
-cfgMu.Lock()
-newCfg, newList, act := buildRuntimeConfig(origCfgPath, body.Name)
-runCfgPath = newCfg
-outboundList = newList
-selectedTag = act
-cfgMu.Unlock()
-go restartXrayProcess(baseArgs, newCfg)
-}
-w.WriteHeader(http.StatusNoContent)
-return
-}
-w.WriteHeader(http.StatusNotFound)
-}))
-var prevUp, prevDown uint64
-var statMu sync.Mutex
-mux.HandleFunc("/traffic", withCORS(func(w http.ResponseWriter, r *http.Request) {
-upgradeAndStreamWS(w, r, func() []byte {
-u, d := queryXrayTraffic()
-statMu.Lock()
-var du, dd uint64
-if prevUp > 0 && u >= prevUp {
-du = u - prevUp
-}
-if prevDown > 0 && d >= prevDown {
-dd = d - prevDown
-}
-prevUp, prevDown = u, d
-statMu.Unlock()
-b, _ := json.Marshal(map[string]uint64{"up": du, "down": dd})
-return b
-})
-}))
-mux.HandleFunc("/memory", withCORS(func(w http.ResponseWriter, r *http.Request) {
-upgradeAndStreamWS(w, r, func() []byte {
-b, _ := json.Marshal(map[string]uint64{"inuse": getUsedMemBytes(), "oslimit": 0})
-return b
-})
-}))
-mux.HandleFunc("/connections", withCORS(func(w http.ResponseWriter, r *http.Request) {
-upgradeAndStreamWS(w, r, func() []byte {
-u, d := queryXrayTraffic()
-b, _ := json.Marshal(map[string]any{
-"downloadTotal": d,
-"uploadTotal":   u,
-"connections":   []any{},
-})
-return b
-})
-}))
-mux.HandleFunc("/rules", withCORS(func(w http.ResponseWriter, r *http.Request) {
-w.Header().Set("Content-Type", "application/json")
-_ = json.NewEncoder(w).Encode(map[string]any{"rules": []any{}})
-}))
-mux.HandleFunc("/providers/proxies", withCORS(func(w http.ResponseWriter, r *http.Request) {
-w.Header().Set("Content-Type", "application/json")
-_ = json.NewEncoder(w).Encode(map[string]any{"providers": map[string]any{}})
-}))
-srv := &http.Server{
-Addr:              ":9090",
-Handler:           mux,
-ReadHeaderTimeout: 5 * time.Second,
-}
-go func() {
-_ = srv.ListenAndServe()
-}()
-}
+
 func main() {
-_ = bufio.NewReader(os.Stdin)
-var err error
-xrayBinPath, err = extractBin(xrayBin, "xray-core")
-if err != nil {
-fmt.Fprintln(os.Stderr, "extract xray:", err)
-os.Exit(1)
-}
-_, _ = extractBin(ebpfBin, "ebpf-helper")
-args := os.Args[1:]
-origCfgPath = findConfigPath(args)
-if origCfgPath != "" {
-cfgMu.Lock()
-runCfgPath, outboundList, selectedTag = buildRuntimeConfig(origCfgPath, "")
-cfgMu.Unlock()
-startYacdBridge(args)
-var runArgs []string
-for i := 0; i < len(args); i++ {
-if (args[i] == "-c" || args[i] == "-config" || args[i] == "--config") && i+1 < len(args) {
-runArgs = append(runArgs, args[i], runCfgPath)
-i++
-continue
-}
-if strings.HasPrefix(args[i], "-c=") {
-runArgs = append(runArgs, "-c="+runCfgPath)
-continue
-}
-runArgs = append(runArgs, args[i])
-}
-cmdMu.Lock()
-activeCmd = exec.Command(xrayBinPath, runArgs...)
-activeCmd.Stdout = os.Stdout
-activeCmd.Stderr = os.Stderr
-if err := activeCmd.Start(); err != nil {
-cmdMu.Unlock()
-fmt.Fprintln(os.Stderr, err)
-os.Exit(1)
-}
-cmdMu.Unlock()
-sigCh := make(chan os.Signal, 2)
-signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-go func() {
-<-sigCh
-cmdMu.Lock()
-if activeCmd != nil && activeCmd.Process != nil {
-_ = activeCmd.Process.Signal(syscall.SIGTERM)
-}
-cmdMu.Unlock()
-os.Exit(0)
-}()
-for {
-cmdMu.Lock()
-c := activeCmd
-cmdMu.Unlock()
-if c == nil {
-break
-}
-err := c.Wait()
-cmdMu.Lock()
-same := (activeCmd == c)
-cmdMu.Unlock()
-if same {
-if err != nil {
-os.Exit(1)
-}
-os.Exit(0)
-}
-}
-}
-cmd := exec.Command(xrayBinPath, args...)
-cmd.Stdin = os.Stdin
-cmd.Stdout = os.Stdout
-cmd.Stderr = os.Stderr
-if err := cmd.Run(); err != nil {
-if ee, ok := err.(*exec.ExitError); ok {
-os.Exit(ee.ExitCode())
-}
-os.Exit(1)
-}
+	_ = bufio.NewReader(os.Stdin)
+	var err error
+	xrayBinPath, err = extractBin(xrayBin, "xray-core")
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "extract xray:", err)
+		os.Exit(1)
+	}
+	_, _ = extractBin(ebpfBin, "ebpf-helper")
+	args := os.Args[1:]
+	origCfgPath = findConfigPath(args)
+	if origCfgPath != "" {
+		cfgMu.Lock()
+		runCfgPath, outboundList, selectedTag = buildRuntimeConfig(origCfgPath, "")
+		cfgMu.Unlock()
+		startYacdBridge(args)
+		var runArgs []string
+		for i := 0; i < len(args); i++ {
+			if (args[i] == "-c" || args[i] == "-config" || args[i] == "--config") && i+1 < len(args) {
+				runArgs = append(runArgs, args[i], runCfgPath)
+				i++
+				continue
+			}
+			if strings.HasPrefix(args[i], "-c=") {
+				runArgs = append(runArgs, "-c="+runCfgPath)
+				continue
+			}
+			runArgs = append(runArgs, args[i])
+		}
+		cmdMu.Lock()
+		activeCmd = exec.Command(xrayBinPath, runArgs...)
+		activeCmd.Stdout = os.Stdout
+		activeCmd.Stderr = os.Stderr
+		if err := activeCmd.Start(); err != nil {
+			cmdMu.Unlock()
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		cmdMu.Unlock()
+		sigCh := make(chan os.Signal, 2)
+		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+		go func() {
+			<-sigCh
+			cmdMu.Lock()
+			if activeCmd != nil && activeCmd.Process != nil {
+				_ = activeCmd.Process.Signal(syscall.SIGTERM)
+			}
+			cmdMu.Unlock()
+			os.Exit(0)
+		}()
+		for {
+			cmdMu.Lock()
+			c := activeCmd
+			cmdMu.Unlock()
+			if c == nil {
+				break
+			}
+			err := c.Wait()
+			cmdMu.Lock()
+			same := (activeCmd == c)
+			cmdMu.Unlock()
+			if same {
+				if err != nil {
+					os.Exit(1)
+				}
+				os.Exit(0)
+			}
+		}
+	}
+	cmd := exec.Command(xrayBinPath, args...)
+	cmd.Stdin = os.Stdin
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := cmd.Run(); err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			os.Exit(ee.ExitCode())
+		}
+		os.Exit(1)
+	}
 }
