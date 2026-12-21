@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/binary"
@@ -22,6 +23,34 @@ var (
 	nodeDelays  = map[string]int{}
 	tailStarted bool
 )
+
+func tailLogFile(path string) {
+	var offset int64
+	for {
+		time.Sleep(1 * time.Second)
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		st, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			continue
+		}
+		if st.Size() < offset {
+			offset = 0
+		}
+		if st.Size() > offset {
+			_, _ = f.Seek(offset, 0)
+			sc := bufio.NewScanner(f)
+			for sc.Scan() {
+				pushLogLine(sc.Text())
+			}
+			offset = st.Size()
+		}
+		_ = f.Close()
+	}
+}
 
 func queryXrayTraffic() (uint64, uint64) {
 	if xrayBinPath == "" {
@@ -291,13 +320,17 @@ func startYacdBridge(baseArgs []string) {
 	mux.HandleFunc("/proxies", withCORS(func(w http.ResponseWriter, r *http.Request) {
 		cfgMu.RLock()
 		list := append([]OutboundInfo(nil), outboundList...)
-		sel := selectedTag
+		pNow := groupDefaults["Proxy"]
+		rNow := groupDefaults["Region"]
+		gNow := groupDefaults["Google"]
+		gmNow := groupDefaults["Games"]
+		aNow := groupDefaults["AUTO"]
 		cfgMu.RUnlock()
 
 		proxies := map[string]any{}
-		var allNames []string
+		var nodeNames []string
 		for _, ob := range list {
-			allNames = append(allNames, ob.Tag)
+			nodeNames = append(nodeNames, ob.Tag)
 			proxies[ob.Tag] = map[string]any{
 				"name":    ob.Tag,
 				"type":    strings.ToUpper(ob.Proto),
@@ -305,28 +338,78 @@ func startYacdBridge(baseArgs []string) {
 				"history": makeHistory(ob.Tag),
 			}
 		}
-		if len(allNames) == 0 {
-			allNames = []string{"DIRECT"}
+		if len(nodeNames) == 0 {
+			nodeNames = []string{"DIRECT"}
 		}
-		if sel == "" {
-			sel = allNames[0]
+		if aNow == "" {
+			aNow = nodeNames[0]
 		}
+		if pNow == "" {
+			pNow = "AUTO"
+		}
+		if rNow == "" {
+			rNow = nodeNames[0]
+		}
+		if gNow == "" {
+			gNow = nodeNames[0]
+		}
+		if gmNow == "" {
+			gmNow = "DIRECT"
+		}
+
+		proxyAll := append(append([]string{"AUTO"}, nodeNames...), "DIRECT")
+		catAll := append(append([]string{"Proxy"}, nodeNames...), "DIRECT")
+		gamesAll := append([]string{"DIRECT", "Proxy"}, nodeNames...)
+
 		proxies["DIRECT"] = map[string]any{"name": "DIRECT", "type": "Direct", "udp": true, "history": makeHistory("DIRECT")}
-		proxies["PROXY"] = map[string]any{
-			"name":    "PROXY",
-			"type":    "Selector",
-			"now":     sel,
-			"all":     allNames,
+		proxies["REJECT"] = map[string]any{"name": "REJECT", "type": "Reject", "udp": true, "history": []any{}}
+		proxies["AUTO"] = map[string]any{
+			"name":    "AUTO",
+			"type":    "URLTest",
+			"now":     aNow,
+			"all":     nodeNames,
 			"udp":     true,
-			"history": makeHistory(sel),
+			"history": makeHistory(aNow),
+		}
+		proxies["Proxy"] = map[string]any{
+			"name":    "Proxy",
+			"type":    "Selector",
+			"now":     pNow,
+			"all":     proxyAll,
+			"udp":     true,
+			"history": makeHistory(aNow),
+		}
+		proxies["Region"] = map[string]any{
+			"name":    "Region",
+			"type":    "Selector",
+			"now":     rNow,
+			"all":     catAll,
+			"udp":     true,
+			"history": makeHistory(rNow),
+		}
+		proxies["Google"] = map[string]any{
+			"name":    "Google",
+			"type":    "Selector",
+			"now":     gNow,
+			"all":     catAll,
+			"udp":     true,
+			"history": makeHistory(gNow),
+		}
+		proxies["Games"] = map[string]any{
+			"name":    "Games",
+			"type":    "Selector",
+			"now":     gmNow,
+			"all":     gamesAll,
+			"udp":     true,
+			"history": makeHistory(gmNow),
 		}
 		proxies["GLOBAL"] = map[string]any{
 			"name":    "GLOBAL",
 			"type":    "Selector",
-			"now":     sel,
-			"all":     append(append([]string(nil), allNames...), "DIRECT"),
+			"now":     pNow,
+			"all":     append([]string{"Proxy", "Region", "Google", "Games", "AUTO"}, append(append([]string(nil), nodeNames...), "DIRECT")...),
 			"udp":     true,
-			"history": makeHistory(sel),
+			"history": makeHistory(aNow),
 		}
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"proxies": proxies})
@@ -342,7 +425,7 @@ func startYacdBridge(baseArgs []string) {
 		if strings.HasSuffix(trimmed, "/delay") {
 			rawName := strings.TrimSuffix(trimmed, "/delay")
 			name, _ := url.PathUnescape(rawName)
-			if name == "PROXY" || name == "GLOBAL" {
+			if name == "Proxy" || name == "Region" || name == "Google" || name == "Games" || name == "AUTO" || name == "GLOBAL" {
 				w.Header().Set("Content-Type", "application/json")
 				_ = json.NewEncoder(w).Encode(testAllNodesDelay())
 				return
@@ -356,7 +439,6 @@ func startYacdBridge(baseArgs []string) {
 				}
 			}
 			cfgMu.RUnlock()
-
 			delay := 1
 			if name != "DIRECT" {
 				delay = measureTcpDelay(target.Address, target.Port)
@@ -373,14 +455,22 @@ func startYacdBridge(baseArgs []string) {
 			_ = json.NewEncoder(w).Encode(map[string]any{"delay": delay})
 			return
 		}
-
 		if r.Method == http.MethodPut {
+			grpName, _ := url.PathUnescape(trimmed)
 			var body struct {
 				Name string
 			}
 			if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.Name != "" {
 				cfgMu.Lock()
-				newCfg, newList, act, newRules := buildRuntimeConfig(origCfgPath, body.Name)
+				forceTag := groupDefaults["Proxy"]
+				if grpName == "Proxy" || grpName == "GLOBAL" {
+					forceTag = body.Name
+					groupDefaults["Proxy"] = body.Name
+				} else if grpName == "Region" || grpName == "Google" || grpName == "Games" {
+					groupDefaults[grpName] = body.Name
+					groupRuleMap[grpName] = body.Name
+				}
+				newCfg, newList, act, newRules := buildRuntimeConfig(origCfgPath, forceTag)
 				runCfgPath = newCfg
 				outboundList = newList
 				selectedTag = act
@@ -396,29 +486,30 @@ func startYacdBridge(baseArgs []string) {
 
 	var prevUp, prevDown uint64
 	var statMu sync.Mutex
+
 	mux.HandleFunc("/traffic", withCORS(func(w http.ResponseWriter, r *http.Request) {
 		upgradeAndStreamWS(w, r, func() [][]byte {
-    u, d := queryXrayTraffic()
-    statMu.Lock()
-    var du, dd uint64
-    if prevUp > 0 && u >= prevUp {
-      du = u - prevUp
-    }
-    if prevDown > 0 && d >= prevDown {
-      dd = d - prevDown
-    }
-    prevUp, prevDown = u, d
-    statMu.Unlock()
-    b, _ := json.Marshal(map[string]uint64{"up": du, "down": dd})
-    return [][]byte{b}
-    })
-  }))
+			u, d := queryXrayTraffic()
+			statMu.Lock()
+			var du, dd uint64
+			if prevUp > 0 && u >= prevUp {
+				du = u - prevUp
+			}
+			if prevDown > 0 && d >= prevDown {
+				dd = d - prevDown
+			}
+			prevUp, prevDown = u, d
+			statMu.Unlock()
+			b, _ := json.Marshal(map[string]uint64{"up": du, "down": dd})
+			return [][]byte{b}
+		})
+	}))
 
-  mux.HandleFunc("/memory", withCORS(func(w http.ResponseWriter, r *http.Request) {
-    upgradeAndStreamWS(w, r, func() [][]byte {
-		b, _ := json.Marshal(map[string]uint64{"inuse": getUsedMemBytes(), "oslimit": 0})
-		return [][]byte{b}
-	})
+	mux.HandleFunc("/memory", withCORS(func(w http.ResponseWriter, r *http.Request) {
+		upgradeAndStreamWS(w, r, func() [][]byte {
+			b, _ := json.Marshal(map[string]uint64{"inuse": getUsedMemBytes(), "oslimit": 0})
+			return [][]byte{b}
+		})
 	}))
 
 	mux.HandleFunc("/connections", withCORS(func(w http.ResponseWriter, r *http.Request) {
@@ -467,7 +558,7 @@ func startYacdBridge(baseArgs []string) {
 				if strings.Contains(low, "error") || strings.Contains(low, "failed") {
 					lvl = "error"
 				} else if strings.Contains(low, "warning") {
-				lvl = "warning"
+					lvl = "warning"
 				}
 				b, _ := json.Marshal(map[string]string{"type": lvl, "payload": ln})
 				frames = append(frames, b)
@@ -483,7 +574,7 @@ func startYacdBridge(baseArgs []string) {
 		if rules == nil {
 			rules = []YacdRule{}
 		}
-		w.Header().Set("Content-Type", "application/json")
+		.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{"rules": rules})
 	}))
 
@@ -502,6 +593,7 @@ func startYacdBridge(baseArgs []string) {
 		Handler:           mux,
 		ReadHeaderTimeout: 5 * time.Second,
 	}
+
 	go func() {
 		_ = srv.ListenAndServe()
 	}()
