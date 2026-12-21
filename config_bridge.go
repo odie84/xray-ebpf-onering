@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -9,6 +8,17 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+)
+
+var (
+	groupDefaults = map[string]string{
+		"Proxy":  "AUTO",
+		"Region": "",
+		"Google": "",
+		"Games":  "DIRECT",
+		"AUTO":   "",
+	}
+	groupRuleMap = map[string]string{}
 )
 
 func pushLogLine(line string) {
@@ -25,34 +35,6 @@ func pushLogLine(line string) {
 
 	if strings.Contains(line, " accepted ") {
 		parseAccessLine(line)
-	}
-}
-
-func tailLogFile(path string) {
-	var offset int64
-	for {
-		time.Sleep(1 * time.Second)
-		f, err := os.Open(path)
-		if err != nil {
-			continue
-		}
-		st, err := f.Stat()
-		if err != nil {
-			_ = f.Close()
-			continue
-		}
-		if st.Size() < offset {
-			offset = 0
-		}
-		if st.Size() > offset {
-			_, _ = f.Seek(offset, 0)
-			sc := bufio.NewScanner(f)
-			for sc.Scan() {
-				pushLogLine(sc.Text())
-			}
-			offset = st.Size()
-		}
-		_ = f.Close()
 	}
 }
 
@@ -92,7 +74,7 @@ func parseAccessLine(line string) {
 	}
 	outTag := selectedTag
 	if outTag == "" {
-		outTag = "PROXY"
+		outTag = "Proxy"
 	}
 	if arrow := strings.Index(chain, "->"); arrow != -1 {
 		t := strings.TrimSpace(chain[arrow+2:])
@@ -107,7 +89,7 @@ func parseAccessLine(line string) {
 		ID: fmt.Sprintf("xr-%d", connSeq),
 		Metadata: YacdConnMeta{
 			Network:         netType,
-			Type:            "Tproxy",
+			Type:            "TProxy",
 			SourceIP:        srcIP,
 			SourcePort:      srcPort,
 			DestinationIP:   dstHost,
@@ -116,7 +98,7 @@ func parseAccessLine(line string) {
 			DNSMode:         "normal",
 		},
 		Start:       time.Now().UTC().Format(time.RFC3339),
-		Chains:      []string{outTag, "PROXY"},
+		Chains:      []string{outTag, "Proxy"},
 		Rule:        "Match",
 		RulePayload: outTag,
 	}
@@ -193,6 +175,32 @@ func extractServerAddr(ob map[string]any) (string, int) {
 	return addr, int(port)
 }
 
+func classifyRuleGroup(m map[string]any) string {
+	if doms, ok := m["domain"].([]any); ok {
+		for _, d := range doms {
+			ds := strings.ToLower(fmt.Sprint(d))
+			if strings.Contains(ds, "google") || strings.Contains(ds, "youtube") || strings.Contains(ds, "openai") {
+				return "Google"
+			}
+			if strings.Contains(ds, "games") {
+				return "Games"
+			}
+			if strings.HasSuffix(ds, ".id") || ds == "domain:id" {
+				return "Region"
+			}
+		}
+	}
+	if ips, ok := m["ip"].([]any); ok {
+		for _, ip := range ips {
+			is := strings.ToLower(fmt.Sprint(ip))
+			if strings.Contains(is, "geoip:id") {
+				return "Region"
+			}
+		}
+	}
+	return ""
+}
+
 func parseXrayRules(rules []any, fallbackProxy string) []YacdRule {
 	var out []YacdRule
 	for _, r := range rules {
@@ -201,8 +209,19 @@ func parseXrayRules(rules []any, fallbackProxy string) []YacdRule {
 			continue
 		}
 		target, _ := m["outboundTag"].(string)
-		if target == "api" {
+		if bTag, ok := m["balancerTag"].(string); ok && bTag != "" {
+			target = "Proxy"
+		}
+		if target == "api" || target == "dns-out" {
 			continue
+		}
+		if grp := classifyRuleGroup(m); grp != "" {
+			target = grp
+		}
+		if strings.EqualFold(target, "direct") {
+			target = "DIRECT"
+		} else if strings.EqualFold(target, "block") {
+			target = "REJECT"
 		}
 		if target == "" {
 			target = fallbackProxy
@@ -228,7 +247,7 @@ func parseXrayRules(rules []any, fallbackProxy string) []YacdRule {
 			out = append(out, YacdRule{Type: "Network", Payload: netw, Proxy: target})
 		}
 	}
-	out = append(out, YacdRule{Type: "Match", Payload: "ALL", Proxy: fallbackProxy})
+	out = append(out, YacdRule{Type: "Match", Payload: "ALL", Proxy: "Proxy"})
 	return out
 }
 
@@ -294,28 +313,6 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 		doc["inbounds"] = inbounds
 	}
 
-	routing, _ := doc["routing"].(map[string]any)
-	if routing == nil {
-		routing = map[string]any{"domainStrategy": "AsIs"}
-	}
-	rules, _ := routing["rules"].([]any)
-	hasApiRule := false
-	for _, r := range rules {
-		if m, ok := r.(map[string]any); ok && m["outboundTag"] == "api" {
-			hasApiRule = true
-		}
-	}
-	if !hasApiRule {
-		apiRule := map[string]any{
-			"type":        "field",
-			"inboundTag":  []string{"api"},
-			"outboundTag": "api",
-		}
-		rules = append([]any{apiRule}, rules...)
-		routing["rules"] = rules
-	}
-	doc["routing"] = routing
-
 	rawOutbounds, _ := doc["outbounds"].([]any)
 	var list []OutboundInfo
 	var reordered []any
@@ -336,7 +333,7 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 		if proto != "freedom" && proto != "blackhole" && proto != "dns" && tag != "api" {
 			addr, port := extractServerAddr(m)
 			list = append(list, OutboundInfo{Tag: tag, Proto: proto, Address: addr, Port: port})
-			if forceTopTag != "" && tag == forceTopTag {
+			if forceTopTag != "" && forceTopTag != "AUTO" && tag == forceTopTag {
 				topObj = ob
 				continue
 			}
@@ -348,15 +345,92 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 		doc["outbounds"] = reordered
 	}
 
-	active := ""
-	if len(list) > 0 {
-		active = list[0].Tag
-		if forceTopTag != "" {
-			active = forceTopTag
+	routing, _ := doc["routing"].(map[string]any)
+	if routing == nil {
+		routing = map[string]any{"domainStrategy": "AsIs"}
+	}
+	rules, _ := routing["rules"].([]any)
+	hasApiRule := false
+	hasBalancer := false
+
+	// Reset & deteksi default grup Region, Google, Games dari rules config.json
+	if groupDefaults["Region"] == "" && len(list) > 0 {
+		groupDefaults["Region"] = list[len(list)-1].Tag
+	}
+	if groupDefaults["Google"] == "" && len(list) > 0 {
+		if len(list) > 1 {
+			groupDefaults["Google"] = list[1].Tag
+		} else {
+			groupDefaults["Google"] = list[0].Tag
 		}
 	}
-	parsedRules := parseXrayRules(rules, active)
+	if len(list) > 0 && groupDefaults["AUTO"] == "" {
+		groupDefaults["AUTO"] = list[0].Tag
+	}
 
+	for _, r := range rules {
+		m, ok := r.(map[string]any)
+		if !ok {
+			continue
+		}
+		if m["outboundTag"] == "api" {
+			hasApiRule = true
+		}
+		grp := classifyRuleGroup(m)
+		if grp != "" {
+			if selNode, ok := groupRuleMap[grp]; ok && selNode != "" {
+				if strings.EqualFold(selNode, "DIRECT") {
+					m["outboundTag"] = "direct"
+				} else if selNode == "Proxy" {
+					if groupDefaults["Proxy"] == "AUTO" {
+						delete(m, "outboundTag")
+						m["balancerTag"] = "proxy-balancer"
+					} else {
+						m["outboundTag"] = groupDefaults["Proxy"]
+					}
+				} else {
+					delete(m, "balancerTag")
+					m["outboundTag"] = selNode
+				}
+			} else if origOut, ok := m["outboundTag"].(string); ok && origOut != "" {
+				if strings.EqualFold(origOut, "direct") {
+					groupDefaults[grp] = "DIRECT"
+				} else {
+					groupDefaults[grp] = origOut
+				}
+			}
+		}
+		if bTag, ok := m["balancerTag"].(string); ok && bTag != "" {
+			hasBalancer = true
+			if forceTopTag != "" && forceTopTag != "AUTO" {
+				delete(m, "balancerTag")
+				if strings.EqualFold(forceTopTag, "DIRECT") {
+					m["outboundTag"] = "direct"
+				} else {
+				m["outboundTag"] = forceTopTag
+				}
+			}
+		}
+	}
+	if !hasApiRule {
+		apiRule := map[string]any{
+			"type":        "field",
+			"inboundTag":  []string{"api"},
+			"outboundTag": "api",
+		}
+		rules = append([]any{apiRule}, rules...)
+		routing["rules"] = rules
+	}
+	doc["routing"] = routing
+	active := "AUTO"
+	if !hasBalancer && len(list) > 0 {
+		active = list[0].Tag
+	}
+	if forceTopTag != "" {
+		active = forceTopTag
+	}
+	groupDefaults["Proxy"] = active
+	parsedRules := parseXrayRules(rules, active)
 	outBytes, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
 		return srcPath, list, active, parsedRules
