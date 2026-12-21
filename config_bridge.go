@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -24,6 +25,34 @@ func pushLogLine(line string) {
 
 	if strings.Contains(line, " accepted ") {
 		parseAccessLine(line)
+	}
+}
+
+func tailLogFile(path string) {
+	var offset int64
+	for {
+		time.Sleep(1 * time.Second)
+		f, err := os.Open(path)
+		if err != nil {
+			continue
+		}
+		st, err := f.Stat()
+		if err != nil {
+			_ = f.Close()
+			continue
+		}
+		if st.Size() < offset {
+			offset = 0
+		}
+		if st.Size() > offset {
+			_, _ = f.Seek(offset, 0)
+			sc := bufio.NewScanner(f)
+			for sc.Scan() {
+				pushLogLine(sc.Text())
+			}
+			offset = st.Size()
+		}
+		_ = f.Close()
 	}
 }
 
@@ -213,13 +242,20 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 		return srcPath, nil, "", nil
 	}
 
+	rtDir := "/tmp/.xbox-xr-rt"
+	_ = os.MkdirAll(rtDir, 0755)
+	accFile := filepath.Join(rtDir, "access.log")
+	errFile := filepath.Join(rtDir, "error.log")
+	_ = os.WriteFile(accFile, nil, 0644)
+	_ = os.WriteFile(errFile, nil, 0644)
+
 	logCfg, _ := doc["log"].(map[string]any)
 	if logCfg == nil {
 		logCfg = map[string]any{}
 	}
 	logCfg["loglevel"] = "info"
-	logCfg["access"] = "stdout"
-	logCfg["error"] = "stdout"
+	logCfg["access"] = accFile
+	logCfg["error"] = errFile
 	doc["log"] = logCfg
 
 	doc["stats"] = map[string]any{}
@@ -325,8 +361,7 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 	if err != nil {
 		return srcPath, list, active, parsedRules
 	}
-	tmpCfg := "/tmp/.xbox-xr-rt/xray-yacd.json"
-	_ = os.MkdirAll(filepath.Dir(tmpCfg), 0755)
+	tmpCfg := filepath.Join(rtDir, "xray-yacd.json")
 	if err := os.WriteFile(tmpCfg, outBytes, 0644); err != nil {
 		return srcPath, list, active, parsedRules
 	}
