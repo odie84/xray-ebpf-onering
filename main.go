@@ -88,7 +88,6 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 		return srcPath, nil, ""
 	}
 
-	// 1. Suntikkan StatsService + Dokodemo-door API di 127.0.0.1:10085
 	doc["stats"] = map[string]any{}
 	doc["api"] = map[string]any{
 		"tag":      "api",
@@ -125,7 +124,6 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 		doc["inbounds"] = inbounds
 	}
 
-	// 2. Pastikan aturan routing API berada di urutan paling atas
 	routing, _ := doc["routing"].(map[string]any)
 	if routing == nil {
 		routing = map[string]any{"domainStrategy": "AsIs"}
@@ -148,7 +146,6 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 	}
 	doc["routing"] = routing
 
-	// 3. Kumpulkan daftar outbound proxy & atur pilihan aktif jika diminta YACD
 	rawOutbounds, _ := doc["outbounds"].([]any)
 	var list []OutboundInfo
 	var reordered []any
@@ -278,7 +275,6 @@ func getUsedMemBytes() uint64 {
 	return 0
 }
 
-// WebSocket RFC 6455 ringan menggunakan stdlib Go
 func upgradeAndStreamWS(w http.ResponseWriter, r *http.Request, producer func() []byte) {
 	key := r.Header.Get("Sec-WebSocket-Key")
 	if key == "" {
@@ -386,7 +382,6 @@ func restartXrayProcess(baseArgs []string, newCfg string) {
 func startYacdBridge(baseArgs []string) {
 	mux := http.NewServeMux()
 
-	// UI YACD statis di /ui
 	uiDirs := []string{"/www/xbox/yacd", "/etc/xbox/yacd", "/etc/xbox/ui"}
 	for _, d := range uiDirs {
 		if st, err := os.Stat(d); err == nil && st.IsDir() {
@@ -396,16 +391,18 @@ func startYacdBridge(baseArgs []string) {
 					http.Redirect(w, r, "/ui/", http.StatusMovedPermanently)
 					return
 				}
-fs.ServeHTTP(w, r)
-})
-mux.Handle("/ui/", fs)
-break
-}
-}
-mux.HandleFunc("/version", withCORS(func(w http.ResponseWriter, r *http.Request) {
-w.Header().Set("Content-Type", "application/json")
-_ = json.NewEncoder(w).Encode(map[string]any{"version": "Xray-eBPF-OneRing", "premium": true})
-}))
+				fs.ServeHTTP(w, r)
+			})
+			mux.Handle("/ui/", fs)
+			break
+		}
+	}
+
+	mux.HandleFunc("/version", withCORS(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"version": "Xray-eBPF-OneRing", "premium": true})
+	}))
+
 mux.HandleFunc("/configs", withCORS(func(w http.ResponseWriter, r *http.Request) {
 w.Header().Set("Content-Type", "application/json")
 if r.Method == http.MethodPatch || r.Method == http.MethodPut {
@@ -494,10 +491,9 @@ return
 _ = json.NewEncoder(w).Encode(map[string]any{"delay": delay})
 return
 }
-// Pindah server aktif saat user memilih node di YACD (PUT /proxies/PROXY)
 if r.Method == http.MethodPut {
 var body struct {
-Name string json:"name"
+Name string
 }
 if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.Name != "" {
 cfgMu.Lock()
@@ -577,7 +573,6 @@ os.Exit(1)
 _, _ = extractBin(ebpfBin, "ebpf-helper")
 args := os.Args[1:]
 origCfgPath = findConfigPath(args)
-// Jika dipanggil dengan flag config (-c), aktifkan bridge YACD (:9090) & StatsService
 if origCfgPath != "" {
 cfgMu.Lock()
 runCfgPath, outboundList, selectedTag = buildRuntimeConfig(origCfgPath, "")
@@ -625,7 +620,6 @@ if c == nil {
 break
 }
 err := c.Wait()
-// Jika tidak di-restart oleh perpindahan server YACD, keluar normal
 cmdMu.Lock()
 same := (activeCmd == c)
 cmdMu.Unlock()
@@ -637,7 +631,6 @@ os.Exit(0)
 }
 }
 }
-// Untuk sub-perintah (version, api, dll.), jalankan langsung
 cmd := exec.Command(xrayBinPath, args...)
 cmd.Stdin = os.Stdin
 cmd.Stdout = os.Stdout
