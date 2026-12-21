@@ -918,7 +918,6 @@ func startYacdBridge(baseArgs []string) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-
 		upgradeAndStreamWS(w, r, func() [][]byte {
 			u, d := queryXrayTraffic()
 			connMu.Lock()
@@ -943,6 +942,7 @@ func startYacdBridge(baseArgs []string) {
 			logMu.Lock()
 			lines := append([]string(nil), logRing...)
 			logMu.Unlock()
+
 			logSendMu.Lock()
 			if sentIdx > len(lines) {
 				sentIdx = 0
@@ -950,6 +950,7 @@ func startYacdBridge(baseArgs []string) {
 			newLines := lines[sentIdx:]
 			sentIdx = len(lines)
 			logSendMu.Unlock()
+
 			var frames [][]byte
 			for _, ln := range newLines {
 				lvl := "info"
