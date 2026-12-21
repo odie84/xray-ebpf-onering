@@ -11,14 +11,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
         with:
-          repository: jhopan/xray-onering
-          path: xray-or-repo
-          clean: false
-      - uses: actions/setup-go@v5
-        with:
-          go-version: "stable"
+          go-version: 'stable'
 
       - name: Build latest XTLS/Xray-core + OneRing patch
         run: |
