@@ -23,14 +23,15 @@ jobs:
         run: |
           mkdir -p embed
           GH="https://github.com"
-          git clone --depth 1 "${GH}/XTLS/Xray-core.git" xr-src
-          git clone --depth 1 "${GH}/jhopan/xray-onering.git" or-kit
-
-          cd xr-src
-          XR_VER=$(git describe --tags --abbrev=0 2>/dev/null | sed -E 's/-[0-9]+-g[0-9a-f]+//g' || echo "v26.11.9")
+          XR_VER=$(git ls-remote --tags --sort=-v:refname "${GH}/XTLS/Xray-core.git" 'v*' | head -n1 | sed 's|.*/||; s/\^{}//')
+          [ -z "$XR_VER" ] && XR_VER="v26.11.9"
           echo "XR_VER=${XR_VER}" >> $GITHUB_ENV
           echo "RELEASE_TAG=${XR_VER}-ebpf-onering" >> $GITHUB_ENV
 
+          git clone --depth 1 --branch "${XR_VER}" "${GH}/XTLS/Xray-core.git" xr-src
+          git clone --depth 1 "${GH}/jhopan/xray-onering.git" or-kit
+
+          cd xr-src
           if [ -f ../or-kit/onering.go ]; then
             cp ../or-kit/onering.go transport/internet/tls/onering.go
           fi
