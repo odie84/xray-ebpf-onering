@@ -107,7 +107,7 @@ func parseAccessLine(line string) {
 		ID: fmt.Sprintf("xr-%d", connSeq),
 		Metadata: YacdConnMeta{
 			Network:         netType,
-			Type:            "Transparent",
+			Type:            "Tproxy",
 			SourceIP:        srcIP,
 			SourcePort:      srcPort,
 			DestinationIP:   dstHost,
