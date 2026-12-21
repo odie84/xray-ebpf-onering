@@ -78,6 +78,48 @@ func findConfigPath(args []string) string {
 	return ""
 }
 
+func normalizeOutboundForXray26(m map[string]any) {
+	settings, ok := m["settings"].(map[string]any)
+	if !ok || settings == nil {
+		return
+	}
+	if vnext, ok := settings["vnext"].([]any); ok && len(vnext) > 0 {
+		if srv, ok := vnext[0].(map[string]any); ok {
+			if addr, ok := srv["address"]; ok {
+				settings["address"] = addr
+			}
+			if port, ok := srv["port"]; ok {
+				settings["port"] = port
+			}
+			if users, ok := srv["users"].([]any); ok && len(users) > 0 {
+				if u, ok := users[0].(map[string]any); ok {
+					for k, v := range u {
+						if _, exists := settings[k]; !exists {
+							settings[k] = v
+						}
+					}
+				}
+			}
+		}
+		delete(settings, "vnext")
+	}
+	if stream, ok := m["streamSettings"].(map[string]any); ok && stream != nil {
+		if ws, ok := stream["wsSettings"].(map[string]any); ok && ws != nil {
+			if hdrs, ok := ws["headers"].(map[string]any); ok && hdrs != nil {
+				for hk, hv := range hdrs {
+					if strings.EqualFold(hk, "host") {
+						if _, hasTopHost := ws["host"]; !hasTopHost {
+							ws["host"] = hv
+						}
+						delete(hdrs, hk)
+						break
+					}
+				}
+			}
+		}
+	}
+}
+
 func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundInfo, string) {
 	raw, err := os.ReadFile(srcPath)
 	if err != nil {
@@ -157,6 +199,7 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 			reordered = append(reordered, ob)
 			continue
 		}
+		normalizeOutboundForXray26(m)
 		tag, _ := m["tag"].(string)
 		proto, _ := m["protocol"].(string)
 		if tag == "" {
