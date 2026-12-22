@@ -180,7 +180,7 @@ func startManagedEbpf() {
 		return
 	}
 
-	lanIf, ipv6, _, socksPort := readSettingIni()
+	lanIf, ipv6, dnsPort, socksPort := readSettingIni()
 
 	wanIf := ""
 	if out, err := exec.Command("sh", "-c", "ip -4 route show default 2>/dev/null | awk '{print $5; exit}'").Output(); err == nil {
@@ -216,13 +216,9 @@ func startManagedEbpf() {
 		"log": map[string]any{"level": "error"},
 		"dns": map[string]any{
 			"servers": []any{
-				map[string]any{"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "xray-local"},
-				map[string]any{"type": "udp", "tag": "dns-direct", "server": "223.5.5.5", "routing_mark": 666},
+				map[string]any{"type": "udp", "tag": "dns-direct", "server": "127.0.0.1", "server_port": dnsPort, "routing_mark": 666},
 			},
-			"rules": []any{
-				map[string]any{"domain_suffix": []string{".lan"}, "action": "route", "server": "dns-direct"},
-			},
-			"final": "dns-remote",
+			"final": "dns-direct",
 		},
 		"inbounds": []any{
 			map[string]any{
@@ -272,7 +268,7 @@ func startManagedEbpf() {
 	c := exec.Command(ebpfBinPath, "run", "-c", ebpfCfg)
 	if err := c.Start(); err == nil {
 		ebpfCmd = c
-		pushLogLine(fmt.Sprintf("eBPF helper attached on %s (wan=%s, ipv6=%v -> socks:%d)", lanIf, wanIf, ipv6, socksPort))
+		pushLogLine(fmt.Sprintf("eBPF helper attached on %s (wan=%s, ipv6=%v -> socks:%d, dns:%d)", lanIf, wanIf, ipv6, socksPort, dnsPort))
 	} else {
 		pushLogLine("eBPF helper failed: " + err.Error())
 	}
