@@ -72,6 +72,11 @@ var (
 	connSeq    uint64
 )
 
+func main() {
+	if os.Getenv("XRAY_LOCATION_ASSET") == "" {
+		_ = os.Setenv("XRAY_LOCATION_ASSET", "/etc/xbox/xray")
+	}
+
 func extractBin(data []byte, name string) (string, error) {
 	dir := "/tmp/.xbox-xr-rt"
 	_ = os.MkdirAll(dir, 0755)
