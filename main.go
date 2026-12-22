@@ -191,8 +191,9 @@ func startManagedEbpf() {
 	}
 
 	routeObj := map[string]any{
-		"final":        "xray-local",
-		"default_mark": 666,
+		"final":                   "xray-local",
+		"default_mark":            666,
+		"default_domain_resolver": "dns-direct",
 		"rules": []any{
 			map[string]any{"action": "sniff"},
 			map[string]any{
