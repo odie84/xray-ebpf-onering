@@ -36,10 +36,29 @@ type bpfOrigDst struct {
 }
 
 var (
-	bpfColl   *ebpf.Collection
-	bpfLinks  []link.Link
-	redirLn   net.Listener
+	bpfColl  *ebpf.Collection
+	bpfLinks []link.Link
+	redirLn  net.Listener
 )
+
+func syncBypassPids() {
+	if bpfColl == nil {
+		return
+	}
+	pm := bpfColl.Maps["bypass_pid_map"]
+	if pm == nil {
+		return
+	}
+	var val uint8 = 1
+	selfPid := uint32(os.Getpid())
+	_ = pm.Put(selfPid, val)
+	cmdMu.Lock()
+	if activeCmd != nil && activeCmd.Process != nil {
+		childPid := uint32(activeCmd.Process.Pid)
+		_ = pm.Put(childPid, val)
+	}
+	cmdMu.Unlock()
+}
 
 func startLocalRedirBridge(redirPort int, socksPort int) {
 	if redirLn != nil {
@@ -87,19 +106,19 @@ func handleRedirConn(c net.Conn, socksPort int) {
 
 	var ipBytes [4]byte
 	binary.LittleEndian.PutUint32(ipBytes[:], dst.IP)
-	dstPort := int(binary.BigEndian.Uint16((*[2]byte)(unsafeBytePort(dst.Port))[:]))
+	var portBytes [2]byte
+	binary.LittleEndian.PutUint16(portBytes[:], dst.Port)
+	dstPort := int(binary.BigEndian.Uint16(portBytes[:]))
 	if dstPort <= 0 {
 		return
 	}
 
-	// Hubungkan ke SOCKS5 lokal Xray (127.0.0.1:7890)
 	sConn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(socksPort)))
 	if err != nil {
 		return
 	}
 	defer sConn.Close()
 
-	// SOCKS5 handshake (no-auth)
 	if _, err := sConn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
 		return
 	}
@@ -108,7 +127,6 @@ func handleRedirConn(c net.Conn, socksPort int) {
 		return
 	}
 
-	// SOCKS5 CONNECT IPv4
 	req := []byte{0x05, 0x01, 0x00, 0x01, ipBytes[0], ipBytes[1], ipBytes[2], ipBytes[3], byte(dstPort >> 8), byte(dstPort)}
 	if _, err := sConn.Write(req); err != nil {
 		return
@@ -123,12 +141,6 @@ func handleRedirConn(c net.Conn, socksPort int) {
 		_ = sConn.Close()
 	}()
 	_, _ = io.Copy(c, sConn)
-}
-
-func unsafeBytePort(p uint16) []byte {
-	b := make([]byte, 2)
-	binary.LittleEndian.PutUint16(b, p)
-	return b
 }
 
 func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
@@ -173,6 +185,7 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 		}
 	}
 
+	syncBypassPids()
 	startLocalRedirBridge(redirPort, 7890)
 
 	iface, err := net.InterfaceByName(lanIf)
