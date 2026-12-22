@@ -72,11 +72,6 @@ var (
 	connSeq    uint64
 )
 
-func main() {
-	if os.Getenv("XRAY_LOCATION_ASSET") == "" {
-		_ = os.Setenv("XRAY_LOCATION_ASSET", "/etc/xbox/xray")
-	}
-
 func extractBin(data []byte, name string) (string, error) {
 	dir := "/tmp/.xbox-xr-rt"
 	_ = os.MkdirAll(dir, 0755)
@@ -177,7 +172,6 @@ func readNativeEbpfParams() (lanIf string, tproxyPort int, dnsPort int) {
 
 func startManagedXray(baseArgs []string, cfgFile string) error {
 	cmdMu.Lock()
-	defer cmdMu.Unlock()
 	if activeCmd != nil && activeCmd.Process != nil {
 		_ = activeCmd.Process.Signal(syscall.SIGTERM)
 		_, _ = activeCmd.Process.Wait()
@@ -199,9 +193,14 @@ func startManagedXray(baseArgs []string, cfgFile string) error {
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()
 	if err := cmd.Start(); err != nil {
+		cmdMu.Unlock()
 		return err
 	}
 	activeCmd = cmd
+	cmdMu.Unlock()
+
+	syncBypassPids()
+
 	if stdout != nil {
 		go pipeOutput(stdout)
 	}
@@ -212,6 +211,10 @@ func startManagedXray(baseArgs []string, cfgFile string) error {
 }
 
 func main() {
+	if os.Getenv("XRAY_LOCATION_ASSET") == "" {
+		_ = os.Setenv("XRAY_LOCATION_ASSET", "/etc/xbox/xray")
+	}
+
 	var err error
 	xrayBinPath, err = extractBin(xrayBin, "xray-core")
 	if err != nil {
