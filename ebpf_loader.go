@@ -217,15 +217,7 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 			bpfLinks = append(bpfLinks, l)
 		}
 	}
-	if prog := coll.Programs["cg_sockops"]; prog != nil {
-		if l, err := link.AttachCgroup(link.CgroupOptions{
-			Path:    cgPath,
-			Attach:  ebpf.AttachCGroupSockOps,
-			Program: prog,
-		}); err == nil {
-			bpfLinks = append(bpfLinks, l)
-		}
-	}
+	
 	if prog := coll.Programs["cg_sendmsg4"]; prog != nil {
 		if l, err := link.AttachCgroup(link.CgroupOptions{
 			Path:    cgPath,
