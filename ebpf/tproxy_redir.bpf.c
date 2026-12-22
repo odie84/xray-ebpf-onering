@@ -143,6 +143,9 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
     struct config *cfg = bpf_map_lookup_elem(&cfg_map, &idx);
     if (!cfg) return 1;
 
+    struct bpf_sock *sk = ctx->sk;
+    if (sk && sk->mark == cfg->bypass_mark) return 1;
+
     if (ctx->user_ip4 == bpf_htonl(0x7F000001)) return 1;
     if (!is_fakeip_ipv4(ctx->user_ip4) && is_private_ipv4(ctx->user_ip4)) {
         if (ctx->user_port != bpf_htons(53)) return 1;
@@ -166,6 +169,9 @@ int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     __u32 idx = 0;
     struct config *cfg = bpf_map_lookup_elem(&cfg_map, &idx);
     if (!cfg) return 1;
+
+    struct bpf_sock *sk = ctx->sk;
+    if (sk && sk->mark == cfg->bypass_mark) return 1;
 
     if (ctx->user_ip4 == bpf_htonl(0x7F000001)) return 1;
     if (!is_fakeip_ipv4(ctx->user_ip4) && is_private_ipv4(ctx->user_ip4)) {
