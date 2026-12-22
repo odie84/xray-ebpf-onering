@@ -1,4 +1,4 @@
-name: Build & Release xray-ebpf-onering (arm64)
+name: Build & Release xray-ebpf-onering (arm64 Native eBPF)
 on:
   workflow_dispatch:
   push:
@@ -19,14 +19,27 @@ jobs:
         with:
           go-version: 'stable'
 
-      - name: Build latest XTLS/Xray-core + OneRing patch
+      - name: Install eBPF build toolchain (clang & libbpf)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm libbpf-dev linux-headers-generic
+
+      - name: Compile native eBPF C bytecode (TCP + UDP)
+        run: |
+          mkdir -p ebpf
+          clang -O2 -g -target bpf -D__TARGET_ARCH_arm64 \
+            -I/usr/include/$(uname -m)-linux-gnu \
+            -c ebpf/tproxy_redir.bpf.c -o ebpf/tproxy_redir.bpf.o
+          ls -lh ebpf/tproxy_redir.bpf.o
+
+      - name: Build latest XTLS/Xray-core + XHTTP & OneRing patch
         run: |
           mkdir -p embed
           GH="https://github.com"
           XR_VER=$(git ls-remote --tags --sort=-v:refname "${GH}/XTLS/Xray-core.git" 'v*' | head -n1 | sed 's|.*/||; s/\^{}//')
           [ -z "$XR_VER" ] && XR_VER="v26.11.9"
           echo "XR_VER=${XR_VER}" >> $GITHUB_ENV
-          echo "RELEASE_TAG=${XR_VER}-xhttp-ebpf-onering" >> $GITHUB_ENV
+          echo "RELEASE_TAG=${XR_VER}-xhttp-native-ebpf-onering" >> $GITHUB_ENV
 
           git clone --depth 1 --branch "${XR_VER}" "${GH}/XTLS/Xray-core.git" xr-src
           git clone --depth 1 "${GH}/jhopan/xray-onering.git" or-kit
@@ -78,7 +91,7 @@ jobs:
               if "onering:" not in xs and "requestURL.Host = transportConfiguration.Host" in xs:
                   if '"strings"' not in xs:
                       xs = xs.replace("import (", 'import (\n\t"strings"', 1)
-                      xs = xs.replace(
+                  xs = xs.replace(
                       "requestURL.Host = transportConfiguration.Host",
                       'requestURL.Host = transportConfiguration.Host\n\tif requestURL.Host == "" && streamSettings != nil && streamSettings.SecuritySettings != nil {\n\t\tif tc, ok := streamSettings.SecuritySettings.(*tls.Config); ok && strings.HasPrefix(tc.ServerName, "onering:") {\n\t\t\tp := strings.SplitN(tc.ServerName[8:], ":", 3)\n\t\t\tif len(p) >= 2 && p[0] != "" { requestURL.Host = p[0] }\n\t\t}\n\t}',
                       1
@@ -92,29 +105,19 @@ jobs:
           cd ..
           rm -rf xr-src or-kit
 
-      - name: Build eBPF data-plane helper
-        run: |
-          GH="https://github.com"
-          git clone "${GH}/reF1nd/sing-box.git" sb-src
-          cd sb-src
-          EBPF_REF=$(git log --all --grep="ebpf" -n 1 --format="%H")
-          [ -n "$EBPF_REF" ] && git checkout "$EBPF_REF"
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build \
-            -tags "with_gvisor,with_quic,with_wireguard,with_utls,with_clash_api,with_ebpf" \
-            -trimpath -ldflags="-s -w" -o ../embed/sing-box-ebpf-arm64 ./cmd/sing-box
-          cd ..
-          rm -rf sb-src
-
       - name: Build single-binary xray-ebpf-onering (linux/arm64)
         run: |
           rm -rf go.mod go.sum
-          go mod init xray-ebpf-onering
+          go mod init xray-xhttp-ebpf-onering
+          go get https://github.com
+          go mod tidy
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o xray-ebpf-onering-linux-arm64 .
+          ls -lh xray-ebpf-onering-linux-arm64
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ env.RELEASE_TAG }}
-          name: Xray-eBPF-Onering (AArch64 Standalone)
+          name: Xray-Native-eBPF-Onering (AArch64)
           files: xray-ebpf-onering-linux-arm64
           make_latest: true
