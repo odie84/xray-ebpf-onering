@@ -39,6 +39,9 @@ func pushLogLine(line string) {
 }
 
 func parseAccessLine(line string) {
+	if strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") {
+		return
+	}
 	parts := strings.Fields(line)
 	var src, dst, chain string
 	for i := 0; i < len(parts); i++ {
