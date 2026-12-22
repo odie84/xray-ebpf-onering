@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -61,10 +62,12 @@ var (
 	origCfgPath  string
 	runCfgPath   string
 	xrayBinPath  string
+	ebpfBinPath  string
 	selectedTag  string
 	outboundList []OutboundInfo
 	yacdRules    []YacdRule
 	activeCmd    *exec.Cmd
+	ebpfCmd      *exec.Cmd
 	cmdMu        sync.Mutex
 
 	logMu      sync.Mutex
@@ -111,6 +114,156 @@ func pipeOutput(r io.Reader) {
 	}
 }
 
+func readSettingIni() (lanIf string, ipv6 bool, dnsPort int, socksPort int) {
+	lanIf = "br-lan"
+	ipv6 = false
+	dnsPort = 1053
+	socksPort = 7890
+
+	if raw, err := os.ReadFile("/etc/xbox/setting.ini"); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if line == "" || strings.HasPrefix(line, "#") {
+				continue
+			}
+			kv := strings.SplitN(line, "=", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			k := strings.TrimSpace(kv[0])
+			v := strings.Trim(strings.TrimSpace(kv[1]), `"'`)
+			switch k {
+			case "lan_bridge":
+				if v != "" {
+					lanIf = v
+				}
+			case "ipv6":
+				ipv6 = (v == "true" || v == "1")
+			case "mihomo_dns_port":
+				var p int
+				if _, err := fmt.Sscanf(v, "%d", &p); err == nil && p > 0 {
+					dnsPort = p
+				}
+			}
+		}
+	}
+
+	if origCfgPath != "" {
+		if raw, err := os.ReadFile(origCfgPath); err == nil {
+			var doc struct {
+				Inbounds []struct {
+					Tag      string `json:"tag"`
+					Port     int    `json:"port"`
+					Protocol string `json:"protocol"`
+				} `json:"inbounds"`
+			}
+			if json.Unmarshal(raw, &doc) == nil {
+				for _, inb := range doc.Inbounds {
+					if inb.Protocol == "dokodemo-door" && (inb.Tag == "dns-in" || inb.Port == 1053) && inb.Port > 0 {
+						dnsPort = inb.Port
+					} else if inb.Protocol == "socks" && inb.Port > 0 {
+						socksPort = inb.Port
+					}
+				}
+			}
+		}
+	}
+	return
+}
+
+func startManagedEbpf() {
+	progName := strings.ToLower(filepath.Base(os.Args[0]))
+	if !strings.Contains(progName, "ebpf") && os.Getenv("XRAY_EBPF") != "1" {
+		return
+	}
+	if ebpfBinPath == "" {
+		return
+	}
+
+	lanIf, ipv6, dnsPort, socksPort := readSettingIni()
+	ipv6Str := "false"
+	if ipv6 {
+		ipv6Str = "true"
+	}
+
+	rtDir := "/tmp/.xbox-xr-rt"
+	ebpfCfg := filepath.Join(rtDir, "ebpf-bridge.json")
+	cfgJSON := fmt.Sprintf(`{
+  "log": { "level": "panic" },
+  "dns": {
+    "servers": [
+      { "type": "udp", "tag": "xray-dns", "server": "127.0.0.1", "server_port": %d, "routing_mark": 666 }
+    ],
+    "final": "xray-dns"
+  },
+  "inbounds": [
+    {
+      "type": "ebpf",
+      "tag": "ebpf-in",
+      "network": ["tcp", "udp"],
+      "local": {
+        "enabled": true,
+        "data_plane": "cgroup",
+        "dns_mode": "respect_policy",
+        "ipv6": %s,
+        "bypass_private_address": true
+      },
+      "shared": {
+        "enabled": true,
+        "data_plane": "packet_rewrite",
+        "dns_mode": "hijack",
+        "interface": ["%s"],
+        "ipv6": %s,
+        "bypass_private_address": true
+      }
+    }
+  ],
+  "outbounds": [
+    { "type": "direct", "tag": "direct", "routing_mark": 666 },
+    { "type": "socks", "tag": "xray-local", "server": "127.0.0.1", "server_port": %d, "routing_mark": 666 }
+  ],
+  "route": {
+    "final": "xray-local",
+    "auto_detect_interface": true,
+    "default_mark": 666,
+    "rules": [
+      { "action": "sniff" },
+      { "type": "logical", "mode": "or", "rules": [{ "port": 53 }, { "protocol": "dns" }], "action": "hijack-dns" },
+      { "ip_is_private": true, "action": "route", "outbound": "direct" }
+    ]
+  }
+}`, dnsPort, ipv6Str, lanIf, ipv6Str, socksPort)
+
+	_ = os.WriteFile(ebpfCfg, []byte(cfgJSON), 0644)
+
+	cmdMu.Lock()
+	defer cmdMu.Unlock()
+	if ebpfCmd != nil && ebpfCmd.Process != nil {
+		_ = ebpfCmd.Process.Kill()
+		_, _ = ebpfCmd.Process.Wait()
+	}
+	c := exec.Command(ebpfBinPath, "run", "-c", ebpfCfg)
+	if err := c.Start(); err == nil {
+		ebpfCmd = c
+		pushLogLine(fmt.Sprintf("eBPF helper attached on %s (ipv6=%s -> socks:%d, dns:%d)", lanIf, ipv6Str, socksPort, dnsPort))
+	} else {
+		pushLogLine("eBPF helper failed: " + err.Error())
+	}
+}
+
+func stopAllProcs() {
+	cmdMu.Lock()
+	defer cmdMu.Unlock()
+	if ebpfCmd != nil && ebpfCmd.Process != nil {
+		_ = ebpfCmd.Process.Signal(syscall.SIGTERM)
+		_ = ebpfCmd.Process.Kill()
+		ebpfCmd = nil
+	}
+	if activeCmd != nil && activeCmd.Process != nil {
+		_ = activeCmd.Process.Signal(syscall.SIGTERM)
+	}
+}
+
 func startManagedXray(baseArgs []string, cfgFile string) error {
 	cmdMu.Lock()
 	defer cmdMu.Unlock()
@@ -154,7 +307,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, "extract xray:", err)
 		os.Exit(1)
 	}
-	_, _ = extractBin(ebpfBin, "ebpf-helper")
+	ebpfBinPath, _ = extractBin(ebpfBin, "ebpf-helper")
 
 	args := os.Args[1:]
 	origCfgPath = findConfigPath(args)
@@ -169,16 +322,13 @@ func main() {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}
+		startManagedEbpf()
 
 		sigCh := make(chan os.Signal, 2)
 		signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 		go func() {
 			<-sigCh
-			cmdMu.Lock()
-			if activeCmd != nil && activeCmd.Process != nil {
-				_ = activeCmd.Process.Signal(syscall.SIGTERM)
-			}
-			cmdMu.Unlock()
+			stopAllProcs()
 			os.Exit(0)
 		}()
 
@@ -194,6 +344,7 @@ func main() {
 			same := (activeCmd == c)
 			cmdMu.Unlock()
 			if same {
+				stopAllProcs()
 				if err != nil {
 					os.Exit(1)
 				}
