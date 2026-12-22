@@ -87,7 +87,6 @@ func handleRedirConn(c net.Conn, socksPort int) {
 
 	var ipBytes [4]byte
 	binary.LittleEndian.PutUint32(ipBytes[:], dst.IP)
-	dstIP := net.IPv4(ipBytes[0], ipBytes[1], ipBytes[2], ipBytes[3]).String()
 	dstPort := int(binary.BigEndian.Uint16((*[2]byte)(unsafeBytePort(dst.Port))[:]))
 	if dstPort <= 0 {
 		return
