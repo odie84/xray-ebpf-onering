@@ -20,6 +20,12 @@ struct config {
     __u32 tproxy_mark;
 };
 
+struct orig_dst {
+    __u32 ip;
+    __u16 port;
+    __u16 pad;
+};
+
 struct {
     __uint(type, BPF_MAP_TYPE_ARRAY);
     __uint(max_entries, 1);
@@ -27,21 +33,29 @@ struct {
     __type(value, struct config);
 } cfg_map SEC(".maps");
 
+// Menyimpan (source_port -> orig_dst) untuk koneksi lokal router
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 16384);
+    __type(key, __u16);
+    __type(value, struct orig_dst);
+} orig_dst_map SEC(".maps");
+
 static __always_inline int is_private_ipv4(__u32 ip_be) {
     __u32 ip = bpf_ntohl(ip_be);
-    if ((ip & 0xFF000000) == 0x0A000000) return 1; // 10.0.0.0/8
-    if ((ip & 0xFFF00000) == 0xAC100000) return 1; // 172.16.0.0/12
-    if ((ip & 0xFFFF0000) == 0xC0A80000) return 1; // 192.168.0.0/16
-    if ((ip & 0xFF000000) == 0x7F000000) return 1; // 127.0.0.0/8
-    if ((ip & 0xFFFF0000) == 0xA9FE0000) return 1; // 169.254.0.0/16
-    if ((ip & 0xF0000000) == 0xE0000000) return 1; // 224.0.0.0/4
+    if ((ip & 0xFF000000) == 0x0A000000) return 1;
+    if ((ip & 0xFFF00000) == 0xAC100000) return 1;
+    if ((ip & 0xFFFF0000) == 0xC0A80000) return 1;
+    if ((ip & 0xFF000000) == 0x7F000000) return 1;
+    if ((ip & 0xFFFF0000) == 0xA9FE0000) return 1;
+    if ((ip & 0xF0000000) == 0xE0000000) return 1;
     if (ip == 0xFFFFFFFF) return 1;
     return 0;
 }
 
 static __always_inline int is_fakeip_ipv4(__u32 ip_be) {
     __u32 ip = bpf_ntohl(ip_be);
-    return (ip & 0xFFFE0000) == 0xC6120000; // 198.18.0.0/15
+    return (ip & 0xFFFE0000) == 0xC6120000;
 }
 
 // 1. TCX Ingress di br-lan -> Masuk ke TProxy Port (9898) & DNS Port (1053)
@@ -135,7 +149,7 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     return TC_ACT_OK;
 }
 
-// 2. Cgroup connect4 -> Masuk ke Redir Port (9797), bypass mark 666 milik Xray
+// 2. Cgroup connect4 -> Simpan tujuan asli ke map lalu arahkan ke Redir Bridge (9797)
 SEC("cgroup/connect4")
 int cg_connect4(struct bpf_sock_addr *ctx) {
     if (ctx->protocol != IPPROTO_TCP) return 1;
@@ -152,17 +166,43 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
         if (ctx->user_port != bpf_htons(53)) return 1;
     }
 
-    __u16 dst_port = cfg->redir_port;
     if (ctx->user_port == bpf_htons(53) && cfg->dns_port > 0) {
-        dst_port = cfg->dns_port;
+        ctx->user_ip4 = bpf_htonl(0x7F000001);
+        ctx->user_port = bpf_htons(cfg->dns_port);
+        return 1;
+    }
+
+    if (sk) {
+        __u16 sport = (__u16)sk->src_port;
+        struct orig_dst dst = {
+            .ip = ctx->user_ip4,
+            .port = ctx->user_port,
+        };
+        bpf_map_update_elem(&orig_dst_map, &sport, &dst, BPF_ANY);
     }
 
     ctx->user_ip4 = bpf_htonl(0x7F000001);
-    ctx->user_port = bpf_htons(dst_port);
+    ctx->user_port = bpf_htons(cfg->redir_port);
     return 1;
 }
 
-// 3. Cgroup sendmsg4 -> Tangkap UDP lokal router (DNS port 53 -> 1053), bypass mark 666
+// 3. Cgroup sockops -> Rekam source_port aktual saat TCP handshake agar 100% cocok
+SEC("sockops")
+int cg_sockops(struct bpf_sock_ops *skops) {
+    if (skops->family != 2) return 1; // AF_INET
+    if (skops->op == BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB) {
+        __u16 zero = 0;
+        struct orig_dst *tmp = bpf_map_lookup_elem(&orig_dst_map, &zero);
+        if (tmp) {
+            __u16 sport = (__u16)skops->local_port;
+            struct orig_dst copy = *tmp;
+            bpf_map_update_elem(&orig_dst_map, &sport, &copy, BPF_ANY);
+        }
+    }
+    return 1;
+}
+
+// 4. Cgroup sendmsg4 -> Tangkap DNS UDP lokal router ke DNS Xray (1053)
 SEC("cgroup/sendmsg4")
 int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     if (ctx->protocol != IPPROTO_UDP) return 1;
@@ -175,10 +215,6 @@ int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     if (sk && sk->mark == cfg->bypass_mark) return 1;
 
     if (ctx->user_ip4 == bpf_htonl(0x7F000001)) return 1;
-    if (!is_fakeip_ipv4(ctx->user_ip4) && is_private_ipv4(ctx->user_ip4)) {
-        if (ctx->user_port != bpf_htons(53)) return 1;
-    }
-
     if (ctx->user_port == bpf_htons(53) && cfg->dns_port > 0) {
         ctx->user_ip4 = bpf_htonl(0x7F000001);
         ctx->user_port = bpf_htons(cfg->dns_port);
