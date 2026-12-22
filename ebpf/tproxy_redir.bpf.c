@@ -199,20 +199,7 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
 }
 
 // 3. Cgroup sockops -> Rekam source_port aktual saat TCP handshake
-SEC("sockops")
-int cg_sockops(struct bpf_sock_ops *skops) {
-    if (skops->family != 2) return 1;
-    if (skops->op == BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB) {
-        __u16 zero = 0;
-        struct orig_dst *tmp = bpf_map_lookup_elem(&orig_dst_map, &zero);
-        if (tmp) {
-            __u16 sport = (__u16)skops->local_port;
-            struct orig_dst copy = *tmp;
-            bpf_map_update_elem(&orig_dst_map, &sport, &copy, BPF_ANY);
-        }
-    }
-    return 1;
-}
+
 
 // 4. Cgroup sendmsg4 -> Bypass PID Xray & tangkap DNS UDP lokal ke port 1053
 SEC("cgroup/sendmsg4")
