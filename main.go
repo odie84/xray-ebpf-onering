@@ -180,11 +180,7 @@ func startManagedEbpf() {
 		return
 	}
 
-	lanIf, ipv6, dnsPort, socksPort := readSettingIni()
-	ipv6Str := "false"
-	if ipv6 {
-		ipv6Str = "true"
-	}
+	lanIf, ipv6, _, socksPort := readSettingIni()
 
 	wanIf := ""
 	if out, err := exec.Command("sh", "-c", "ip -4 route show default 2>/dev/null | awk '{print $5; exit}'").Output(); err == nil {
@@ -193,60 +189,78 @@ func startManagedEbpf() {
 			wanIf = w
 		}
 	}
-	routeIfaceLine := `"auto_detect_interface": true,`
+
+	routeObj := map[string]any{
+		"final":        "xray-local",
+		"default_mark": 666,
+		"rules": []any{
+			map[string]any{"action": "sniff"},
+			map[string]any{
+				"type":   "logical",
+				"mode":   "or",
+				"rules":  []any{map[string]any{"port": 53}, map[string]any{"protocol": "dns"}},
+				"action": "hijack-dns",
+			},
+			map[string]any{"ip_is_private": true, "action": "route", "outbound": "direct"},
+		},
+	}
 	if wanIf != "" {
-		routeIfaceLine = fmt.Sprintf(`"auto_detect_interface": false, "default_interface": "%s",`, wanIf)
+		routeObj["auto_detect_interface"] = false
+		routeObj["default_interface"] = wanIf
+	} else {
+		routeObj["auto_detect_interface"] = true
+	}
+
+	cfgMap := map[string]any{
+		"log": map[string]any{"level": "error"},
+		"dns": map[string]any{
+			"servers": []any{
+				map[string]any{"type": "https", "tag": "dns-remote", "server": "1.1.1.1", "detour": "xray-local"},
+				map[string]any{"type": "udp", "tag": "dns-direct", "server": "223.5.5.5", "routing_mark": 666},
+			},
+			"rules": []any{
+				map[string]any{"domain_suffix": []string{".lan"}, "action": "route", "server": "dns-direct"},
+			},
+			"final": "dns-remote",
+		},
+		"inbounds": []any{
+			map[string]any{
+				"type":    "ebpf",
+				"tag":     "ebpf-in",
+				"network": []string{"tcp", "udp"},
+				"local": map[string]any{
+					"enabled":                true,
+					"data_plane":             "cgroup",
+					"dns_mode":               "respect_policy",
+					"ipv6":                   ipv6,
+					"bypass_private_address": true,
+				},
+				"shared": map[string]any{
+					"enabled":                true,
+					"data_plane":             "packet_rewrite",
+					"dns_mode":               "hijack",
+					"interface":              []string{lanIf},
+					"ipv6":                   ipv6,
+					"bypass_private_address": true,
+				},
+			},
+		},
+		"outbounds": []any{
+			map[string]any{"type": "direct", "tag": "direct", "routing_mark": 666},
+			map[string]any{"type": "socks", "tag": "xray-local", "server": "127.0.0.1", "server_port": socksPort, "routing_mark": 666},
+		},
+		"route": routeObj,
+	}
+
+	rawJSON, err := json.MarshalIndent(cfgMap, "", "  ")
+	if err != nil {
+		pushLogLine("eBPF json marshal failed: " + err.Error())
+		return
 	}
 
 	rtDir := "/tmp/.xbox-xr-rt"
 	ebpfCfg := filepath.Join(rtDir, "ebpf-bridge.json")
-	cfgJSON := fmt.Sprintf(`{
-  "log": { "level": "panic" },
-  "dns": {
-    "servers": [
-      { "type": "udp", "tag": "xray-dns", "server": "127.0.0.1", "server_port": %d, "routing_mark": 666 }
-    ],
-    "final": "xray-dns"
-  },
-  "inbounds": [
-    {
-      "type": "ebpf",
-      "tag": "ebpf-in",
-      "network": ["tcp", "udp"],
-      "local": {
-        "enabled": true,
-        "data_plane": "cgroup",
-        "dns_mode": "respect_policy",
-        "ipv6": %s,
-        "bypass_private_address": true
-      },
-      "shared": {
-        "enabled": true,
-        "data_plane": "packet_rewrite",
-        "dns_mode": "hijack",
-        "interface": ["%s"],
-        "ipv6": %s,
-        "bypass_private_address": true
-      }
-    }
-  ],
-  "outbounds": [
-    { "type": "direct", "tag": "direct", "routing_mark": 666 },
-    { "type": "socks", "tag": "xray-local", "server": "127.0.0.1", "server_port": %d, "routing_mark": 666 }
-  ],
-  "route": {
-    "final": "xray-local",
-    "auto_detect_interface": true,
-    "default_mark": 666,
-    "rules": [
-      { "action": "sniff" },
-      { "type": "logical", "mode": "or", "rules": [{ "port": 53 }, { "protocol": "dns" }], "action": "hijack-dns" },
-      { "ip_is_private": true, "action": "route", "outbound": "direct" }
-    ]
-  }
-}`, dnsPort, ipv6Str, lanIf, ipv6Str, socksPort, routeIfaceLine)
-
-	_ = os.WriteFile(ebpfCfg, []byte(cfgJSON), 0644)
+	_ = os.WriteFile(ebpfCfg, rawJSON, 0644)
 
 	cmdMu.Lock()
 	defer cmdMu.Unlock()
@@ -257,7 +271,7 @@ func startManagedEbpf() {
 	c := exec.Command(ebpfBinPath, "run", "-c", ebpfCfg)
 	if err := c.Start(); err == nil {
 		ebpfCmd = c
-		pushLogLine(fmt.Sprintf("eBPF helper attached on %s (ipv6=%s -> socks:%d, dns:%d)", lanIf, ipv6Str, socksPort, dnsPort))
+		pushLogLine(fmt.Sprintf("eBPF helper attached on %s (wan=%s, ipv6=%v -> socks:%d)", lanIf, wanIf, ipv6, socksPort))
 	} else {
 		pushLogLine("eBPF helper failed: " + err.Error())
 	}
