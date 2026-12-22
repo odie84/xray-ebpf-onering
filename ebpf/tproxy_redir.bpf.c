@@ -33,13 +33,19 @@ struct {
     __type(value, struct config);
 } cfg_map SEC(".maps");
 
-// Menyimpan (source_port -> orig_dst) untuk koneksi lokal router
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
     __uint(max_entries, 16384);
     __type(key, __u16);
     __type(value, struct orig_dst);
 } orig_dst_map SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 64);
+    __type(key, __u32);
+    __type(value, __u8);
+} bypass_pid_map SEC(".maps");
 
 static __always_inline int is_private_ipv4(__u32 ip_be) {
     __u32 ip = bpf_ntohl(ip_be);
@@ -149,9 +155,12 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     return TC_ACT_OK;
 }
 
-// 2. Cgroup connect4 -> Simpan tujuan asli ke map lalu arahkan ke Redir Bridge (9797)
+// 2. Cgroup connect4 -> Bypass PID Xray & simpan tujuan asli ke orig_dst_map
 SEC("cgroup/connect4")
 int cg_connect4(struct bpf_sock_addr *ctx) {
+    __u32 pid = bpf_get_current_pid_tgid() >> 32;
+    if (bpf_map_lookup_elem(&bypass_pid_map, &pid)) return 1;
+
     if (ctx->protocol != IPPROTO_TCP) return 1;
 
     __u32 idx = 0;
@@ -172,12 +181,15 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
         return 1;
     }
 
+    struct orig_dst dst = {
+        .ip = ctx->user_ip4,
+        .port = ctx->user_port,
+    };
+    __u16 zero = 0;
+    bpf_map_update_elem(&orig_dst_map, &zero, &dst, BPF_ANY);
+
     if (sk) {
         __u16 sport = (__u16)sk->src_port;
-        struct orig_dst dst = {
-            .ip = ctx->user_ip4,
-            .port = ctx->user_port,
-        };
         bpf_map_update_elem(&orig_dst_map, &sport, &dst, BPF_ANY);
     }
 
@@ -186,10 +198,10 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
     return 1;
 }
 
-// 3. Cgroup sockops -> Rekam source_port aktual saat TCP handshake agar 100% cocok
+// 3. Cgroup sockops -> Rekam source_port aktual saat TCP handshake
 SEC("sockops")
 int cg_sockops(struct bpf_sock_ops *skops) {
-    if (skops->family != 2) return 1; // AF_INET
+    if (skops->family != 2) return 1;
     if (skops->op == BPF_SOCK_OPS_ACTIVE_ESTABLISHED_CB) {
         __u16 zero = 0;
         struct orig_dst *tmp = bpf_map_lookup_elem(&orig_dst_map, &zero);
@@ -202,9 +214,12 @@ int cg_sockops(struct bpf_sock_ops *skops) {
     return 1;
 }
 
-// 4. Cgroup sendmsg4 -> Tangkap DNS UDP lokal router ke DNS Xray (1053)
+// 4. Cgroup sendmsg4 -> Bypass PID Xray & tangkap DNS UDP lokal ke port 1053
 SEC("cgroup/sendmsg4")
 int cg_sendmsg4(struct bpf_sock_addr *ctx) {
+    __u32 pid = bpf_get_current_pid_tgid() >> 32;
+    if (bpf_map_lookup_elem(&bypass_pid_map, &pid)) return 1;
+
     if (ctx->protocol != IPPROTO_UDP) return 1;
 
     __u32 idx = 0;
