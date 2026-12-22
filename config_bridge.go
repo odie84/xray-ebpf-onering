@@ -313,6 +313,36 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 		doc["inbounds"] = inbounds
 	}
 
+		hasRedirIn := false
+	for _, inb := range inbounds {
+		if m, ok := inb.(map[string]any); ok {
+			if p, ok := m["port"].(float64); ok && int(p) == 9797 {
+				hasRedirIn = true
+			}
+		}
+	}
+	if !hasRedirIn {
+		inbounds = append(inbounds, map[string]any{
+			"tag":      "redir-in",
+			"port":     9797,
+			"protocol": "dokodemo-door",
+			"settings": map[string]any{
+				"network":        "tcp",
+				"followRedirect": true,
+			},
+			"sniffing": map[string]any{
+				"enabled":      true,
+				"destOverride": []string{"http", "tls", "quic"},
+			},
+			"streamSettings": map[string]any{
+				"sockopt": map[string]any{
+					"tproxy": "redirect",
+				},
+			},
+		})
+		doc["inbounds"] = inbounds
+	}
+
 	rawOutbounds, _ := doc["outbounds"].([]any)
 	var list []OutboundInfo
 	var reordered []any
