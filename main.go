@@ -186,6 +186,18 @@ func startManagedEbpf() {
 		ipv6Str = "true"
 	}
 
+	wanIf := ""
+	if out, err := exec.Command("sh", "-c", "ip -4 route show default 2>/dev/null | awk '{print $5; exit}'").Output(); err == nil {
+		w := strings.TrimSpace(string(out))
+		if w != "" && w != "lo" && w != "tun0" {
+			wanIf = w
+		}
+	}
+	routeIfaceLine := `"auto_detect_interface": true,`
+	if wanIf != "" {
+		routeIfaceLine = fmt.Sprintf(`"auto_detect_interface": false, "default_interface": "%s",`, wanIf)
+	}
+
 	rtDir := "/tmp/.xbox-xr-rt"
 	ebpfCfg := filepath.Join(rtDir, "ebpf-bridge.json")
 	cfgJSON := fmt.Sprintf(`{
@@ -232,7 +244,7 @@ func startManagedEbpf() {
       { "ip_is_private": true, "action": "route", "outbound": "direct" }
     ]
   }
-}`, dnsPort, ipv6Str, lanIf, ipv6Str, socksPort)
+}`, dnsPort, ipv6Str, lanIf, ipv6Str, socksPort, routeIfaceLine)
 
 	_ = os.WriteFile(ebpfCfg, []byte(cfgJSON), 0644)
 
