@@ -20,7 +20,9 @@ var nativeBpfObj []byte
 
 type bpfConfig struct {
 	TproxyPort uint16
+	RedirPort  uint16
 	DnsPort    uint16
+	Pad        uint16
 	BypassMark uint32
 	TproxyMark uint32
 }
@@ -55,7 +57,9 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 
 	cfg := bpfConfig{
 		TproxyPort: uint16(tproxyPort),
+		RedirPort:  9797,
 		DnsPort:    uint16(dnsPort),
+		Pad:        0,
 		BypassMark: 666,
 		TproxyMark: 0x1000000,
 	}
@@ -108,7 +112,7 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 		}
 	}
 
-	pushLogLine(fmt.Sprintf("Native eBPF attached on %s (TCP+UDP TProxy:%d, DNS:%d)", lanIf, tproxyPort, dnsPort))
+	pushLogLine(fmt.Sprintf("Native eBPF attached on %s (TProxy:%d, Redir:9797, DNS:%d)", lanIf, tproxyPort, dnsPort))
 	return nil
 }
 
