@@ -13,7 +13,9 @@ char LICENSE[] SEC("license") = "GPL";
 
 struct config {
     __u16 tproxy_port;
+    __u16 redir_port;
     __u16 dns_port;
+    __u16 pad;
     __u32 bypass_mark;
     __u32 tproxy_mark;
 };
@@ -32,8 +34,8 @@ static __always_inline int is_private_ipv4(__u32 ip_be) {
     if ((ip & 0xFFFF0000) == 0xC0A80000) return 1; // 192.168.0.0/16
     if ((ip & 0xFF000000) == 0x7F000000) return 1; // 127.0.0.0/8
     if ((ip & 0xFFFF0000) == 0xA9FE0000) return 1; // 169.254.0.0/16
-    if ((ip & 0xF0000000) == 0xE0000000) return 1; // 224.0.0.0/4 (Multicast)
-    if (ip == 0xFFFFFFFF) return 1;                // Broadcast
+    if ((ip & 0xF0000000) == 0xE0000000) return 1; // 224.0.0.0/4
+    if (ip == 0xFFFFFFFF) return 1;
     return 0;
 }
 
@@ -42,7 +44,7 @@ static __always_inline int is_fakeip_ipv4(__u32 ip_be) {
     return (ip & 0xFFFE0000) == 0xC6120000; // 198.18.0.0/15
 }
 
-// 1. TCX Ingress di br-lan: Tangkap TCP & UDP klien LAN ke Xray TProxy / DNS
+// 1. TCX Ingress di br-lan -> Masuk ke TProxy Port (9898) & DNS Port (1053)
 SEC("tc")
 int tcx_lan_ingress(struct __sk_buff *skb) {
     void *data_end = (void *)(long)skb->data_end;
@@ -64,7 +66,6 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
 
     int is_fake = is_fakeip_ipv4(iph->daddr);
     if (!is_fake && is_private_ipv4(iph->daddr)) {
-        // Cek apakah ini paket DNS port 53 yang ditujukan ke IP gateway router
         if (iph->protocol == IPPROTO_UDP || iph->protocol == IPPROTO_TCP) {
             void *l4 = (void *)iph + (iph->ihl * 4);
             if (iph->protocol == IPPROTO_UDP) {
@@ -134,7 +135,7 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     return TC_ACT_OK;
 }
 
-// 2. Cgroup connect4: Tangkap TCP keluar dari proses lokal router
+// 2. Cgroup connect4 -> Masuk ke Redir Port (9797), bypass mark 666 milik Xray
 SEC("cgroup/connect4")
 int cg_connect4(struct bpf_sock_addr *ctx) {
     if (ctx->protocol != IPPROTO_TCP) return 1;
@@ -151,7 +152,7 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
         if (ctx->user_port != bpf_htons(53)) return 1;
     }
 
-    __u16 dst_port = cfg->tproxy_port;
+    __u16 dst_port = cfg->redir_port;
     if (ctx->user_port == bpf_htons(53) && cfg->dns_port > 0) {
         dst_port = cfg->dns_port;
     }
@@ -161,7 +162,7 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
     return 1;
 }
 
-// 3. Cgroup sendmsg4: Tangkap UDP keluar (termasuk DNS port 53) dari proses lokal router
+// 3. Cgroup sendmsg4 -> Tangkap UDP lokal router (DNS port 53 -> 1053), bypass mark 666
 SEC("cgroup/sendmsg4")
 int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     if (ctx->protocol != IPPROTO_UDP) return 1;
@@ -178,12 +179,9 @@ int cg_sendmsg4(struct bpf_sock_addr *ctx) {
         if (ctx->user_port != bpf_htons(53)) return 1;
     }
 
-    __u16 dst_port = cfg->tproxy_port;
     if (ctx->user_port == bpf_htons(53) && cfg->dns_port > 0) {
-        dst_port = cfg->dns_port;
+        ctx->user_ip4 = bpf_htonl(0x7F000001);
+        ctx->user_port = bpf_htons(cfg->dns_port);
     }
-
-    ctx->user_ip4 = bpf_htonl(0x7F000001);
-    ctx->user_port = bpf_htons(dst_port);
     return 1;
 }
