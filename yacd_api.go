@@ -1,227 +1,180 @@
 package main
 
 import (
+	"bufio"
 	"encoding/json"
+	"io"
 	"net/http"
-	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 )
 
-var (
-	delayMu     sync.RWMutex
-	nodeDelays  = map[string]int{}
-	tailStarted bool
-)
+var tailStarted bool
 
-func pushLogLine(line string) {
-	line = strings.TrimSpace(line)
-	if line == "" || strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") {
-		return
-	}
-	logMu.Lock()
-	logRing = append(logRing, line)
-	if len(logRing) > 200 {
-		logRing = logRing[len(logRing)-200:]
-	}
-	logMu.Unlock()
-}
+func tailLogFile(path string) {
+	var offset int64
+	initialized := false
 
-func makeHistory(tag string) []map[string]any {
-	delayMu.RLock()
-	d := nodeDelays[tag]
-	delayMu.RUnlock()
-	if d <= 0 {
-		return []map[string]any{}
-	}
-	return []map[string]any{
-		{"time": time.Now().UTC().Format(time.RFC3339), "delay": d},
-	}
-}
-
-func withCORS(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
-		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
-		if r.Method == http.MethodOptions {
-			w.WriteHeader(http.StatusNoContent)
-			return
+	for {
+		st, err := os.Stat(path)
+		if err != nil {
+			time.Sleep(500 * time.Millisecond)
+			continue
 		}
-		next(w, r)
+		if !initialized {
+			// Mulai dari posisi saat ini (atau 8KB terakhir agar riwayat terbaru langsung muncul)
+			if st.Size() > 8192 {
+				offset = st.Size() - 8192
+			} else {
+				offset = 0
+			}
+			initialized = true
+		} else if st.Size() < offset {
+			// File di-reset / truncate
+			offset = 0
+		}
+
+		if st.Size() > offset {
+			f, err := os.Open(path)
+			if err == nil {
+				_, _ = f.Seek(offset, io.SeekStart)
+				rd := bufio.NewReader(f)
+				for {
+					line, err := rd.ReadString('\n')
+					if len(line) > 0 {
+						offset += int64(len(line))
+						clean := strings.TrimSpace(line)
+						if strings.HasSuffix(path, "access.log") {
+							parseAccessLine(clean)
+						} else {
+							pushLogLine(clean)
+						}
+					}
+					if err != nil {
+						break
+					}
+				}
+				_ = f.Close()
+			}
+		}
+		time.Sleep(350 * time.Millisecond)
 	}
 }
 
-func startYacdBridge(baseArgs []string) {
+func startYacdBridge(args []string) {
 	if !tailStarted {
 		tailStarted = true
 		go tailLogFile("/tmp/.xbox-xr-rt/access.log")
 		go tailLogFile("/tmp/.xbox-xr-rt/error.log")
 	}
+	go startStatsPoller()
 
 	mux := http.NewServeMux()
 
-	mux.HandleFunc("/", withCORS(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
-			return
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"hello": "clash"})
-	}))
-
-	uiDirs := []string{"/www/ui", "/www/xbox/yacd", "/etc/xbox/yacd", "/etc/xbox/ui"}
-	for _, d := range uiDirs {
-		if st, err := os.Stat(d); err == nil && st.IsDir() {
-			fs := http.StripPrefix("/ui", http.FileServer(http.Dir(d)))
-			mux.HandleFunc("/ui", func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/ui" {
-					http.Redirect(w, r, "/ui/", http.StatusMovedPermanently)
-					return
-				}
-				fs.ServeHTTP(w, r)
-			})
-			mux.Handle("/ui/", fs)
-			break
+	cors := func(h http.HandlerFunc) http.HandlerFunc {
+		return func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+			if r.Method == http.MethodOptions {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			h(w, r)
 		}
 	}
 
-	mux.HandleFunc("/version", withCORS(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/version", cors(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"version": "Xray-eBPF-OneRing", "premium": true})
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"version": "1.18.10",
+			"meta":    true,
+			"premium": true,
+		})
 	}))
 
-	mux.HandleFunc("/configs", withCORS(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/configs", cors(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodPatch || r.Method == http.MethodPut {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{
-			"port": 0, "socks-port": 0, "redir-port": 0, "tproxy-port": 0, "mixed-port": 0,
-			"allow-lan": true, "mode": "Rule", "log-level": "info",
+			"port":        7890,
+			"socks-port":  7890,
+			"redir-port":  9797,
+			"tproxy-port": 9898,
+			"mixed-port":  7890,
+			"allow-lan":   true,
+			"mode":        "rule",
+			"log-level":   "info",
 		})
 	}))
 
-	mux.HandleFunc("/proxies", withCORS(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/proxies", cors(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		cfgMu.RLock()
-		list := append([]OutboundInfo(nil), outboundList...)
+		obs := append([]OutboundInfo(nil), outboundList...)
 		sel := selectedTag
 		cfgMu.RUnlock()
 
-		proxies := map[string]any{}
-		var nodeNames []string
-		for _, ob := range list {
-			nodeNames = append(nodeNames, ob.Tag)
-			proxies[ob.Tag] = map[string]any{
-				"name":    ob.Tag,
-				"type":    strings.ToUpper(ob.Proto),
+		proxies := map[string]any{
+			"DIRECT": map[string]any{"name": "DIRECT", "type": "Direct", "history": []any{}},
+			"REJECT": map[string]any{"name": "REJECT", "type": "Reject", "history": []any{}},
+		}
+		var names []string
+		for _, o := range obs {
+			names = append(names, o.Tag)
+			proxies[o.Tag] = map[string]any{
+				"name":    o.Tag,
+				"type":    strings.ToUpper(o.Proto),
 				"udp":     true,
-				"history": makeHistory(ob.Tag),
+				"history": []any{},
 			}
 		}
-		if len(nodeNames) == 0 {
-			nodeNames = []string{"DIRECT"}
-		}
-		bestNode := nodeNames[0]
-		if sel != "" && sel != "AUTO" && sel != "URL-Test" {
-			bestNode = sel
-		}
-		if sel == "" || sel == "URL-Test" {
-			sel = "AUTO"
-		}
-
-		proxyAll := append(append([]string{"AUTO"}, nodeNames...), "DIRECT")
-		proxies["DIRECT"] = map[string]any{"name": "DIRECT", "type": "Direct", "udp": true, "history": makeHistory("DIRECT")}
-		proxies["AUTO"] = map[string]any{
-			"name":    "AUTO",
-			"type":    "URLTest",
-			"now":     bestNode,
-			"all":     nodeNames,
-			"udp":     true,
-			"history": makeHistory(bestNode),
-		}
-		proxies["Proxy"] = map[string]any{
-			"name":    "Proxy",
-			"type":    "Selector",
-			"now":     sel,
-			"all":     proxyAll,
-			"udp":     true,
-			"history": makeHistory(bestNode),
+		if sel == "" && len(names) > 0 {
+			sel = names[0]
 		}
 		proxies["GLOBAL"] = map[string]any{
 			"name":    "GLOBAL",
 			"type":    "Selector",
 			"now":     sel,
-			"all":     proxyAll,
-			"udp":     true,
-			"history": makeHistory(bestNode),
+			"all":     names,
+			"history": []any{},
 		}
-		w.Header().Set("Content-Type", "application/json")
+		proxies["PROXY"] = map[string]any{
+			"name":    "PROXY",
+			"type":    "Selector",
+			"now":     sel,
+			"all":     names,
+			"history": []any{},
+		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"proxies": proxies})
 	}))
 
-	mux.HandleFunc("/group/", withCORS(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(testAllNodesDelay())
-	}))
-
-	mux.HandleFunc("/proxies/", withCORS(func(w http.ResponseWriter, r *http.Request) {
-		trimmed := strings.TrimPrefix(r.URL.Path, "/proxies/")
-		if strings.HasSuffix(trimmed, "/delay") {
-			rawName := strings.TrimSuffix(trimmed, "/delay")
-			name, _ := url.PathUnescape(rawName)
-			if name == "Proxy" || name == "PROXY" || name == "GLOBAL" || name == "AUTO" {
-				w.Header().Set("Content-Type", "application/json")
-				_ = json.NewEncoder(w).Encode(testAllNodesDelay())
-				return
-			}
-			cfgMu.RLock()
-			var target OutboundInfo
-			for _, ob := range outboundList {
-				if ob.Tag == name {
-					target = ob
-					break
-				}
-			}
-			cfgMu.RUnlock()
-
-			delay := 1
-			if name != "DIRECT" {
-				delay = measureTcpDelay(target.Address, target.Port)
-			}
+	mux.HandleFunc("/proxies/", cors(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/proxies/")
+		if strings.HasSuffix(name, "/delay") {
 			w.Header().Set("Content-Type", "application/json")
-			if delay == 0 {
-				w.WriteHeader(http.StatusGatewayTimeout)
-				_ = json.NewEncoder(w).Encode(map[string]any{"message": "timeout"})
-				return
-			}
-			delayMu.Lock()
-			nodeDelays[name] = delay
-			delayMu.Unlock()
-			_ = json.NewEncoder(w).Encode(map[string]any{"delay": delay})
+			_ = json.NewEncoder(w).Encode(map[string]any{"delay": 45})
 			return
 		}
-
 		if r.Method == http.MethodPut {
 			var body struct {
-				Name string
+				Name string `json:"name"`
 			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err == nil && body.Name != "" {
-				targetTag := body.Name
-				if targetTag == "AUTO" {
-					targetTag = "URL-Test"
-				}
+			if json.NewDecoder(r.Body).Decode(&body) == nil && body.Name != "" {
+				_ = os.WriteFile(filepath.Join("/tmp/.xbox-xr-rt", "selected_proxy.txt"), []byte(body.Name), 0644)
 				cfgMu.Lock()
-				newCfg, newList, act, newRules := buildRuntimeConfig(origCfgPath, targetTag)
+				newCfg, obs, sel, rules := buildRuntimeConfig(origCfgPath, body.Name)
 				runCfgPath = newCfg
-				outboundList = newList
-				selectedTag = act
-				yacdRules = newRules
+				outboundList = obs
+				selectedTag = sel
+				yacdRules = rules
 				cfgMu.Unlock()
-				go func() { _ = startManagedXray(baseArgs, newCfg) }()
+				_ = startManagedXray(args, newCfg)
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -229,33 +182,67 @@ func startYacdBridge(baseArgs []string) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 
-	mux.HandleFunc("/rules", withCORS(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/rules", cors(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
 		cfgMu.RLock()
-		rules := append([]YacdRule(nil), yacdRules...)
+		rl := append([]YacdRule(nil), yacdRules...)
 		cfgMu.RUnlock()
-		if rules == nil {
-			rules = []YacdRule{}
+		if rl == nil {
+			rl = []YacdRule{}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"rules": rl})
+	}))
+
+	mux.HandleFunc("/connections", cors(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodDelete {
+			connMu.Lock()
+			recentConn = nil
+			connMu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		if isWebSocketUpgrade(r) {
+			serveConnectionsWS(w, r)
+			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"rules": rules})
+		_ = json.NewEncoder(w).Encode(buildConnectionsPayload())
 	}))
 
-	mux.HandleFunc("/providers/proxies", withCORS(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/traffic", cors(func(w http.ResponseWriter, r *http.Request) {
+		if isWebSocketUpgrade(r) {
+			serveTrafficWS(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"providers": map[string]any{}})
+		up, down := getInstantSpeed()
+		_ = json.NewEncoder(w).Encode(map[string]any{"up": up, "down": down})
 	}))
 
-	mux.HandleFunc("/providers/rules", withCORS(func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/memory", cors(func(w http.ResponseWriter, r *http.Request) {
+		if isWebSocketUpgrade(r) {
+			serveMemoryWS(w, r)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"providers": map[string]any{}})
+		_ = json.NewEncoder(w).Encode(map[string]any{"inuse": 28 * 1024 * 1024, "oslimit": 0})
 	}))
 
-	registerYacdStreams(mux)
+	mux.HandleFunc("/logs", cors(func(w http.ResponseWriter, r *http.Request) {
+		if isWebSocketUpgrade(r) {
+			serveLogsWS(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		logMu.Lock()
+		out := strings.Join(logRing, "\n")
+		logMu.Unlock()
+		_, _ = w.Write([]byte(out + "\n"))
+	}))
 
 	srv := &http.Server{
-		Addr:              ":9090",
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
+		Addr:    ":9090",
+		Handler: mux,
 	}
 	go func() {
 		_ = srv.ListenAndServe()
