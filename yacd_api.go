@@ -146,12 +146,25 @@ func startYacdBridge(args []string) {
 	}
 
 	mux.HandleFunc("/", cors(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/" {
-			http.NotFound(w, r)
+		if r.URL.Path == "/" {
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"hello": "clash"})
 			return
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]any{"hello": "clash"})
+		if r.URL.Path == "/ui" {
+			http.Redirect(w, r, "/ui/", http.StatusMovedPermanently)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/ui/") {
+			uiDirs := []string{"/www/ui", "/etc/xbox/mihomo/ui", "/etc/xbox/sing-box/ui", "/www/xbox/yacd", "/www/yacd"}
+			for _, d := range uiDirs {
+				if st, err := os.Stat(d); err == nil && st.IsDir() {
+					http.StripPrefix("/ui/", http.FileServer(http.Dir(d))).ServeHTTP(w, r)
+					return
+				}
+			}
+		}
+		http.NotFound(w, r)
 	}))
 
 	mux.HandleFunc("/version", cors(func(w http.ResponseWriter, r *http.Request) {
