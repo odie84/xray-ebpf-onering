@@ -246,7 +246,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			continue
 		}
 
-		if sel != "" && sel != activeBalancerTag && target != "" && target != "direct" && target != "block" && target != "dns-out" {
+		if sel != "" && target != "direct" && target != "block" && target != "dns-out" {
 			delete(rm, "balancerTag")
 			rm["outboundTag"] = sel
 			target = sel
