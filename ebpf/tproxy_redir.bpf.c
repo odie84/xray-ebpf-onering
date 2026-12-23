@@ -10,21 +10,20 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_endian.h>
 
+#ifndef SOL_SOCKET
+#define SOL_SOCKET 1
+#endif
+#ifndef SO_MARK
+#define SO_MARK 36
+#endif
+
 char LICENSE[] SEC("license") = "GPL";
 
 struct config {
     __u16 tproxy_port;
-    __u16 redir_port;
     __u16 dns_port;
-    __u16 pad;
     __u32 bypass_mark;
     __u32 tproxy_mark;
-};
-
-struct orig_dst {
-    __u32 ip;
-    __u16 port;
-    __u16 pad;
 };
 
 struct {
@@ -33,13 +32,6 @@ struct {
     __type(key, __u32);
     __type(value, struct config);
 } cfg_map SEC(".maps");
-
-struct {
-    __uint(type, BPF_MAP_TYPE_LRU_HASH);
-    __uint(max_entries, 16384);
-    __type(key, __u16);
-    __type(value, struct orig_dst);
-} orig_dst_map SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -65,16 +57,15 @@ static __always_inline int is_fakeip_ipv4(__u32 ip_be) {
     return (ip & 0xFFFE0000) == 0xC6120000;
 }
 
-// 1. TCX Ingress di br-lan -> Tangkap TCP & UDP klien LAN ke Xray TProxy (9898) & DNS (1053)
+// 1. TCX Ingress di br-lan & lo -> Assign TCP & UDP langsung ke TProxy Xray (9898) / DNS (1053)
 SEC("tc")
-int tcx_lan_ingress(struct __sk_buff *skb) {
+int tcx_tproxy_ingress(struct __sk_buff *skb) {
     void *data_end = (void *)(long)skb->data_end;
     void *data = (void *)(long)skb->data;
 
     struct ethhdr *eth = data;
     if ((void *)(eth + 1) > data_end) return TC_ACT_OK;
 
-    // Blokir IPv6 di LAN saat mode eBPF IPv4 agar browser langsung memakai IPv4 TCP
     if (eth->h_proto == bpf_htons(ETH_P_IPV6)) return TC_ACT_SHOT;
     if (eth->h_proto != bpf_htons(ETH_P_IP)) return TC_ACT_OK;
 
@@ -140,7 +131,6 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     } else if (iph->protocol == IPPROTO_UDP) {
         struct udphdr *udph = l4;
         if ((void *)(udph + 1) > data_end) return TC_ACT_OK;
-        // Blokir QUIC UDP 443 agar browser langsung fallback ke TLS TCP 443
         if (udph->dest == bpf_htons(443)) return TC_ACT_SHOT;
 
         if (udph->dest == bpf_htons(53) && cfg->dns_port > 0) {
@@ -164,7 +154,7 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     return TC_ACT_OK;
 }
 
-// 2. Cgroup connect4 -> Ikat source port unik (bpf_bind) sebelum connect agar orig_dst_map 100% akurat
+// 2. Cgroup connect4 -> Beri SO_MARK 0x1000000 tanpa mengubah tujuan asli, sehingga masuk ke lo TProxy
 SEC("cgroup/connect4")
 int cg_connect4(struct bpf_sock_addr *ctx) {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
@@ -183,40 +173,12 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
         if (ctx->user_port != bpf_htons(53)) return 1;
     }
 
-    if (ctx->user_port == bpf_htons(53) && cfg->dns_port > 0) {
-        ctx->user_ip4 = bpf_htonl(0x7F000001);
-        ctx->user_port = bpf_htons(cfg->dns_port);
-        return 1;
-    }
-
-    // Paksa kernel mengikat ephemeral port pada 127.0.0.1 terlebih dahulu agar sk->src_port terisi unik!
-    if (sk && sk->src_port == 0) {
-        struct sockaddr_in bind_addr = {};
-        bind_addr.sin_family = 2; // AF_INET
-        bind_addr.sin_addr.s_addr = bpf_htonl(0x7F000001);
-        bind_addr.sin_port = 0;
-        bpf_bind(ctx, (struct sockaddr *)&bind_addr, sizeof(bind_addr));
-    }
-
-    struct orig_dst dst = {
-        .ip = ctx->user_ip4,
-        .port = ctx->user_port,
-    };
-
-    if (sk && sk->src_port != 0) {
-        __u16 sport = (__u16)sk->src_port;
-        bpf_map_update_elem(&orig_dst_map, &sport, &dst, BPF_ANY);
-    } else {
-        __u16 zero = 0;
-        bpf_map_update_elem(&orig_dst_map, &zero, &dst, BPF_ANY);
-    }
-
-    ctx->user_ip4 = bpf_htonl(0x7F000001);
-    ctx->user_port = bpf_htons(cfg->redir_port);
+    __u32 mark = cfg->tproxy_mark;
+    bpf_setsockopt(ctx, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
     return 1;
 }
 
-// 3. Cgroup sendmsg4 -> Tangkap DNS UDP lokal router ke port 1053
+// 3. Cgroup sendmsg4 -> Beri SO_MARK 0x1000000 pada UDP lokal router (termasuk DNS 53)
 SEC("cgroup/sendmsg4")
 int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
@@ -238,6 +200,10 @@ int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     if (ctx->user_port == bpf_htons(53) && cfg->dns_port > 0) {
         ctx->user_ip4 = bpf_htonl(0x7F000001);
         ctx->user_port = bpf_htons(cfg->dns_port);
+        return 1;
     }
+
+    __u32 mark = cfg->tproxy_mark;
+    bpf_setsockopt(ctx, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
     return 1;
 }
