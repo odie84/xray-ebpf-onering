@@ -72,6 +72,8 @@ func parseAccessLine(line string) {
 			DestinationPort: dstPort,
 			Host:            dstHost,
 			DNSMode:         "normal",
+			Process:         "xray-ebpf",
+			ProcessPath:     "/etc/xbox/bin/xray-ebpf",
 		},
 		Start:  parts[0] + "T" + parts[1] + "Z",
 		Chains: chains,
@@ -109,7 +111,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	var obsList []OutboundInfo
 	var proxyTags []string
 	var firstProxy string
-	hasBalancer := false
 
 	rawObs, _ := doc["outbounds"].([]any)
 	for _, item := range rawObs {
@@ -206,29 +207,17 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		doc["routing"] = routing
 	}
 
-	var activeBalancerTag string
-	if bals, ok := routing["balancers"].([]any); ok && len(bals) > 0 {
-		hasBalancer = true
-		if b0, ok := bals[0].(map[string]any); ok {
-			activeBalancerTag, _ = b0["tag"].(string)
-		}
-	}
-
 	sel := forcedTag
-	if sel == "" {
+	if sel == "" || sel == "proxy-balancer" || sel == "URL-Test" {
 		if b, err := os.ReadFile(filepath.Join(rtDir, "selected_proxy.txt")); err == nil {
 			s := strings.TrimSpace(string(b))
-			if s != "" {
+			if s != "" && s != "proxy-balancer" && s != "URL-Test" {
 				sel = s
 			}
 		}
 	}
-	if sel == "" {
-		if hasBalancer && activeBalancerTag != "" {
-			sel = activeBalancerTag
-		} else {
-			sel = firstProxy
-		}
+	if sel == "" || sel == "proxy-balancer" || sel == "URL-Test" {
+		sel = firstProxy
 	}
 
 	rules, _ := routing["rules"].([]any)
