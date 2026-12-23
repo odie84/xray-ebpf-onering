@@ -1,6 +1,7 @@
 //go:build ignore
 #include <linux/bpf.h>
 #include <linux/if_ether.h>
+#include <linux/if_packet.h>
 #include <linux/ip.h>
 #include <linux/in.h>
 #include <linux/tcp.h>
@@ -64,7 +65,7 @@ static __always_inline int is_fakeip_ipv4(__u32 ip_be) {
     return (ip & 0xFFFE0000) == 0xC6120000;
 }
 
-// 1. TCX Ingress di br-lan -> Masuk ke TProxy Port (9898) & DNS Port (1053)
+// 1. TCX Ingress di br-lan -> Tangkap TCP & UDP klien LAN ke Xray TProxy (9898) & DNS (1053)
 SEC("tc")
 int tcx_lan_ingress(struct __sk_buff *skb) {
     void *data_end = (void *)(long)skb->data_end;
@@ -72,6 +73,9 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
 
     struct ethhdr *eth = data;
     if ((void *)(eth + 1) > data_end) return TC_ACT_OK;
+
+    // Blokir IPv6 di LAN saat mode eBPF IPv4 agar browser langsung memakai IPv4 TCP
+    if (eth->h_proto == bpf_htons(ETH_P_IPV6)) return TC_ACT_SHOT;
     if (eth->h_proto != bpf_htons(ETH_P_IP)) return TC_ACT_OK;
 
     struct iphdr *iph = (void *)(eth + 1);
@@ -127,6 +131,7 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
                 bpf_sk_release(sk);
                 return TC_ACT_OK;
             }
+            bpf_skb_change_type(skb, PACKET_HOST);
             skb->mark = cfg->tproxy_mark;
             long ret = bpf_sk_assign(skb, sk, 0);
             bpf_sk_release(sk);
@@ -135,6 +140,9 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     } else if (iph->protocol == IPPROTO_UDP) {
         struct udphdr *udph = l4;
         if ((void *)(udph + 1) > data_end) return TC_ACT_OK;
+        // Blokir QUIC UDP 443 agar browser langsung fallback ke TLS TCP 443
+        if (udph->dest == bpf_htons(443)) return TC_ACT_SHOT;
+
         if (udph->dest == bpf_htons(53) && cfg->dns_port > 0) {
             target_port = cfg->dns_port;
         }
@@ -145,6 +153,7 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
 
         struct bpf_sock *sk = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
         if (sk) {
+            bpf_skb_change_type(skb, PACKET_HOST);
             skb->mark = cfg->tproxy_mark;
             long ret = bpf_sk_assign(skb, sk, 0);
             bpf_sk_release(sk);
@@ -155,7 +164,7 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     return TC_ACT_OK;
 }
 
-// 2. Cgroup connect4 -> Bypass PID Xray & simpan tujuan asli ke orig_dst_map
+// 2. Cgroup connect4 -> Ikat source port unik (bpf_bind) sebelum connect agar orig_dst_map 100% akurat
 SEC("cgroup/connect4")
 int cg_connect4(struct bpf_sock_addr *ctx) {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
@@ -170,7 +179,6 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
     struct bpf_sock *sk = ctx->sk;
     if (sk && sk->mark == cfg->bypass_mark) return 1;
 
-    if (ctx->user_ip4 == bpf_htonl(0x7F000001)) return 1;
     if (!is_fakeip_ipv4(ctx->user_ip4) && is_private_ipv4(ctx->user_ip4)) {
         if (ctx->user_port != bpf_htons(53)) return 1;
     }
@@ -181,16 +189,26 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
         return 1;
     }
 
+    // Paksa kernel mengikat ephemeral port pada 127.0.0.1 terlebih dahulu agar sk->src_port terisi unik!
+    if (sk && sk->src_port == 0) {
+        struct sockaddr_in bind_addr = {};
+        bind_addr.sin_family = 2; // AF_INET
+        bind_addr.sin_addr.s_addr = bpf_htonl(0x7F000001);
+        bind_addr.sin_port = 0;
+        bpf_bind(ctx, (struct sockaddr *)&bind_addr, sizeof(bind_addr));
+    }
+
     struct orig_dst dst = {
         .ip = ctx->user_ip4,
         .port = ctx->user_port,
     };
-    __u16 zero = 0;
-    bpf_map_update_elem(&orig_dst_map, &zero, &dst, BPF_ANY);
 
-    if (sk) {
+    if (sk && sk->src_port != 0) {
         __u16 sport = (__u16)sk->src_port;
         bpf_map_update_elem(&orig_dst_map, &sport, &dst, BPF_ANY);
+    } else {
+        __u16 zero = 0;
+        bpf_map_update_elem(&orig_dst_map, &zero, &dst, BPF_ANY);
     }
 
     ctx->user_ip4 = bpf_htonl(0x7F000001);
@@ -198,10 +216,7 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
     return 1;
 }
 
-// 3. Cgroup sockops -> Rekam source_port aktual saat TCP handshake
-
-
-// 4. Cgroup sendmsg4 -> Bypass PID Xray & tangkap DNS UDP lokal ke port 1053
+// 3. Cgroup sendmsg4 -> Tangkap DNS UDP lokal router ke port 1053
 SEC("cgroup/sendmsg4")
 int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
@@ -216,7 +231,10 @@ int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     struct bpf_sock *sk = ctx->sk;
     if (sk && sk->mark == cfg->bypass_mark) return 1;
 
-    if (ctx->user_ip4 == bpf_htonl(0x7F000001)) return 1;
+    if (!is_fakeip_ipv4(ctx->user_ip4) && is_private_ipv4(ctx->user_ip4)) {
+        if (ctx->user_port != bpf_htons(53)) return 1;
+    }
+
     if (ctx->user_port == bpf_htons(53) && cfg->dns_port > 0) {
         ctx->user_ip4 = bpf_htonl(0x7F000001);
         ctx->user_port = bpf_htons(cfg->dns_port);
