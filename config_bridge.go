@@ -74,10 +74,15 @@ func parseAccessLine(line string) {
 			DNSMode:         "normal",
 			Process:         "xray-ebpf",
 			ProcessPath:     "/etc/xbox/bin/xray-ebpf",
+			SpecialProxy:    "",
+			UID:             0,
 		},
-		Start:  parts[0] + "T" + parts[1] + "Z",
-		Chains: chains,
-		Rule:   ruleName,
+		Upload:      0,
+		Download:    0,
+		Start:       strings.ReplaceAll(parts[0], "/", "-") + "T" + parts[1] + "Z",
+		Chains:      chains,
+		Rule:        ruleName,
+		RulePayload: "",
 	}
 	recentConn = append(recentConn, c)
 	if len(recentConn) > 60 {
