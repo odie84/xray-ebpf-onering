@@ -16,6 +16,19 @@ import (
 
 var tailStarted bool
 
+func pushLogLine(line string) {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") {
+		return
+	}
+	logMu.Lock()
+	logRing = append(logRing, line)
+	if len(logRing) > 200 {
+		logRing = logRing[len(logRing)-200:]
+	}
+	logMu.Unlock()
+}
+
 func tailLogFile(path string) {
 	var offset int64
 	initialized := false
