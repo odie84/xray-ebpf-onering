@@ -16,19 +16,6 @@ import (
 
 var tailStarted bool
 
-func pushLogLine(line string) {
-	line = strings.TrimSpace(line)
-	if line == "" || strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") {
-		return
-	}
-	logMu.Lock()
-	logRing = append(logRing, line)
-	if len(logRing) > 200 {
-		logRing = logRing[len(logRing)-200:]
-	}
-	logMu.Unlock()
-}
-
 func tailLogFile(path string) {
 	var offset int64
 	initialized := false
@@ -122,6 +109,19 @@ func switchActiveOutbound(newTag string, args []string) {
 	_ = startManagedXray(args, newCfg)
 }
 
+func pushLogLine(line string) {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") {
+		return
+	}
+	logMu.Lock()
+	logRing = append(logRing, line)
+	if len(logRing) > 200 {
+		logRing = logRing[len(logRing)-200:]
+	}
+	logMu.Unlock()
+}
+
 func startYacdBridge(args []string) {
 	if !tailStarted {
 		tailStarted = true
@@ -144,6 +144,15 @@ func startYacdBridge(args []string) {
 			h(w, r)
 		}
 	}
+
+	mux.HandleFunc("/", cors(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"hello": "clash"})
+	}))
 
 	mux.HandleFunc("/version", cors(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
