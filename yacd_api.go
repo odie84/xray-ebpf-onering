@@ -20,6 +20,11 @@ var (
 	delayMu      sync.RWMutex
 	delayHistory = map[string][]map[string]any{}
 	curLogLevel  = "info"
+
+	groupMu    sync.RWMutex
+	urlTestNow = ""
+	proxyNow   = "URL-Test"
+	globalNow  = "PROXY"
 )
 
 func tailLogFile(path string) {
@@ -161,7 +166,16 @@ func testAllAndPickBest(args []string) map[string]int {
 		}
 	}
 	if bestTag != "" {
-		switchActiveOutbound(bestTag, args)
+		groupMu.Lock()
+		urlTestNow = bestTag
+		pChoice := proxyNow
+		gChoice := globalNow
+		groupMu.Unlock()
+
+		// Aktifkan node ping terkecil jika PROXY masih memilih URL-Test atau GLOBAL memilih PROXY/URL-Test
+		if pChoice == "URL-Test" || gChoice == "URL-Test" || (gChoice == "PROXY" && pChoice == "URL-Test") {
+			switchActiveOutbound(bestTag, args)
+		}
 	}
 	return resMap
 }
@@ -252,8 +266,8 @@ func startYacdBridge(args []string) {
 		cfgMu.RUnlock()
 
 		proxies := map[string]any{
-			"DIRECT": map[string]any{"name": "DIRECT", "type": "Direct", "history": []any{}},
-			"REJECT": map[string]any{"name": "REJECT", "type": "Reject", "history": []any{}},
+			"DIRECT": map[string]any{"name": "DIRECT", "type": "Direct", "udp": true, "history": []any{}},
+			"REJECT": map[string]any{"name": "REJECT", "type": "Reject", "udp": true, "history": []any{}},
 		}
 		var names []string
 		for _, o := range obs {
@@ -271,25 +285,45 @@ func startYacdBridge(args []string) {
 		if names == nil {
 			names = []string{}
 		}
+
+		groupMu.RLock()
+		uNow := urlTestNow
+		pNow := proxyNow
+		gNow := globalNow
+		groupMu.RUnlock()
+
+		if uNow == "" {
+			uNow = sel
+		}
+		if pNow == "" {
+			pNow = "URL-Test"
+		}
+		if gNow == "" {
+			gNow = "PROXY"
+		}
+
 		proxies["URL-Test"] = map[string]any{
 			"name":    "URL-Test",
 			"type":    "URLTest",
-			"now":     sel,
+			"now":     uNow,
 			"all":     names,
+			"udp":     true,
 			"history": []any{},
 		}
 		proxies["PROXY"] = map[string]any{
 			"name":    "PROXY",
 			"type":    "Selector",
-			"now":     sel,
+			"now":     pNow,
 			"all":     append([]string{"URL-Test"}, names...),
+			"udp":     true,
 			"history": []any{},
 		}
 		proxies["GLOBAL"] = map[string]any{
 			"name":    "GLOBAL",
 			"type":    "Selector",
-			"now":     sel,
-			"all":     append([]string{"PROXY", "URL-Test"}, names...),
+			"now":     gNow,
+			"all":     append([]string{"PROXY", "URL-Test", "DIRECT"}, names...),
+			"udp":     true,
 			"history": []any{},
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"proxies": proxies})
@@ -325,10 +359,35 @@ func startYacdBridge(args []string) {
 				Name string `json:"name"`
 			}
 			if json.NewDecoder(r.Body).Decode(&body) == nil && body.Name != "" {
-				if body.Name == "URL-Test" {
-					testAllAndPickBest(args)
-				} else if body.Name != "PROXY" {
-					switchActiveOutbound(body.Name, args)
+				choice := body.Name
+				groupMu.Lock()
+				if decoded == "PROXY" {
+					proxyNow = choice
+				} else if decoded == "GLOBAL" {
+					globalNow = choice
+				}
+				uBest := urlTestNow
+				pCurr := proxyNow
+				groupMu.Unlock()
+
+				if choice == "URL-Test" {
+					if uBest != "" {
+						switchActiveOutbound(uBest, args)
+					} else {
+						testAllAndPickBest(args)
+					}
+				} else if choice == "PROXY" {
+					if pCurr == "URL-Test" {
+						if uBest != "" {
+							switchActiveOutbound(uBest, args)
+						} else {
+							testAllAndPickBest(args)
+						}
+					} else if pCurr != "" && pCurr != "DIRECT" && pCurr != "REJECT" {
+						switchActiveOutbound(pCurr, args)
+					}
+				} else if choice != "DIRECT" && choice != "REJECT" {
+					switchActiveOutbound(choice, args)
 				}
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -362,7 +421,7 @@ func startYacdBridge(args []string) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"rules": rl})
 	}))
-
+	
 	mux.HandleFunc("/connections", cors(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			connMu.Lock()
@@ -378,7 +437,7 @@ func startYacdBridge(args []string) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(buildConnectionsPayload())
 	}))
-
+	
 	mux.HandleFunc("/traffic", cors(func(w http.ResponseWriter, r *http.Request) {
 		if isWebSocketUpgrade(r) {
 			serveTrafficWS(w, r)
@@ -388,7 +447,7 @@ func startYacdBridge(args []string) {
 		up, down := getInstantSpeed()
 		_ = json.NewEncoder(w).Encode(map[string]any{"up": up, "down": down})
 	}))
-
+	
 	mux.HandleFunc("/memory", cors(func(w http.ResponseWriter, r *http.Request) {
 		if isWebSocketUpgrade(r) {
 			serveMemoryWS(w, r)
@@ -409,12 +468,11 @@ func startYacdBridge(args []string) {
 		logMu.Unlock()
 		_, _ = w.Write([]byte(out + "\n"))
 	}))
-	
+
 	srv := &http.Server{
 		Addr:    ":9090",
 		Handler: mux,
 	}
-	
 	go func() {
 		_ = srv.ListenAndServe()
 	}()
