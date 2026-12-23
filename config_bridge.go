@@ -445,15 +445,40 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 			}
 		}
 	}
+	hasDnsOut := false
+	for _, ob := range outbounds {
+		if m, ok := ob.(map[string]any); ok {
+			if t, _ := m["tag"].(string); t == "dns-out" {
+				hasDnsOut = true
+			}
+		}
+	}
+	if !hasDnsOut {
+		outbounds = append(outbounds, map[string]any{
+			"tag":      "dns-out",
+			"protocol": "dns",
+		})
+		doc["outbounds"] = outbounds
+	}
+
+	dnsRule := map[string]any{
+		"type":        "field",
+		"inboundTag":  []string{"tproxy-in", "dns-in"},
+		"port":        53,
+		"outboundTag": "dns-out",
+	}
+
 	if !hasApiRule {
 		apiRule := map[string]any{
 			"type":        "field",
 			"inboundTag":  []string{"api"},
 			"outboundTag": "api",
 		}
-		rules = append([]any{apiRule}, rules...)
-		routing["rules"] = rules
+		rules = append([]any{apiRule, dnsRule}, rules...)
+	} else {
+		rules = append([]any{dnsRule}, rules...)
 	}
+	routing["rules"] = rules
 	doc["routing"] = routing
 	active := "AUTO"
 	if !hasBalancer && len(list) > 0 {
