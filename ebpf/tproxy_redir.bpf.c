@@ -10,20 +10,21 @@
 #include <bpf/bpf_helpers.h>
 #include <bpf/bpf_endian.h>
 
-#ifndef SOL_SOCKET
-#define SOL_SOCKET 1
-#endif
-#ifndef SO_MARK
-#define SO_MARK 36
-#endif
-
 char LICENSE[] SEC("license") = "GPL";
 
 struct config {
     __u16 tproxy_port;
+    __u16 redir_port;
     __u16 dns_port;
+    __u16 pad;
     __u32 bypass_mark;
     __u32 tproxy_mark;
+};
+
+struct orig_dst {
+    __u32 ip;
+    __u16 port;
+    __u16 pad;
 };
 
 struct {
@@ -32,6 +33,20 @@ struct {
     __type(key, __u32);
     __type(value, struct config);
 } cfg_map SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_ARRAY);
+    __uint(max_entries, 1);
+    __type(key, __u32);
+    __type(value, __u32);
+} port_seq_map SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 32768);
+    __type(key, __u16);
+    __type(value, struct orig_dst);
+} orig_dst_map SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -57,9 +72,9 @@ static __always_inline int is_fakeip_ipv4(__u32 ip_be) {
     return (ip & 0xFFFE0000) == 0xC6120000;
 }
 
-// 1. TCX Ingress di br-lan & lo -> Assign TCP & UDP langsung ke TProxy Xray (0.0.0.0:9898) / DNS (0.0.0.0:1053)
+// 1. TCX Ingress di br-lan -> Tangkap TCP & UDP klien LAN ke Xray TProxy (0.0.0.0:9898) & DNS (0.0.0.0:1053)
 SEC("tc")
-int tcx_tproxy_ingress(struct __sk_buff *skb) {
+int tcx_lan_ingress(struct __sk_buff *skb) {
     void *data_end = (void *)(long)skb->data_end;
     void *data = (void *)(long)skb->data;
 
@@ -112,7 +127,7 @@ int tcx_tproxy_ingress(struct __sk_buff *skb) {
             target_port = cfg->dns_port;
         }
         tuple.ipv4.saddr = iph->saddr;
-        tuple.ipv4.daddr = 0; // INADDR_ANY (0.0.0.0) agar cocok dengan listener Xray!
+        tuple.ipv4.daddr = 0;
         tuple.ipv4.sport = tcph->source;
         tuple.ipv4.dport = bpf_htons(target_port);
 
@@ -137,7 +152,7 @@ int tcx_tproxy_ingress(struct __sk_buff *skb) {
             target_port = cfg->dns_port;
         }
         tuple.ipv4.saddr = iph->saddr;
-        tuple.ipv4.daddr = 0; // INADDR_ANY (0.0.0.0) agar cocok dengan listener Xray!
+        tuple.ipv4.daddr = 0;
         tuple.ipv4.sport = udph->source;
         tuple.ipv4.dport = bpf_htons(target_port);
 
@@ -154,7 +169,7 @@ int tcx_tproxy_ingress(struct __sk_buff *skb) {
     return TC_ACT_OK;
 }
 
-// 2. Cgroup connect4 -> Beri SO_MARK 0x1000000 tanpa mengubah tujuan asli, sehingga masuk ke lo TProxy
+// 2. Cgroup connect4 -> Alokasi port sumber unik secara atomik + simpan tujuan asli
 SEC("cgroup/connect4")
 int cg_connect4(struct bpf_sock_addr *ctx) {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
@@ -173,12 +188,44 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
         if (ctx->user_port != bpf_htons(53)) return 1;
     }
 
-    __u32 mark = cfg->tproxy_mark;
-    bpf_setsockopt(ctx, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
+    if (ctx->user_port == bpf_htons(53) && cfg->dns_port > 0) {
+        ctx->user_ip4 = bpf_htonl(0x7F000001);
+        ctx->user_port = bpf_htons(cfg->dns_port);
+        return 1;
+    }
+
+    __u16 bound_port = 0;
+    if (sk && sk->src_port != 0) {
+        bound_port = (__u16)sk->src_port;
+    } else {
+        __u32 *seq_ptr = bpf_map_lookup_elem(&port_seq_map, &idx);
+        if (seq_ptr) {
+            __u32 seq = __sync_fetch_and_add(seq_ptr, 1);
+            __u16 cand = (__u16)(40000 + (seq % 20000));
+            struct sockaddr_in bind_addr = {};
+            bind_addr.sin_family = 2; // AF_INET
+            bind_addr.sin_addr.s_addr = bpf_htonl(0x7F000001);
+            bind_addr.sin_port = bpf_htons(cand);
+            if (bpf_bind(ctx, (struct sockaddr *)&bind_addr, sizeof(bind_addr)) == 0) {
+                bound_port = cand;
+            }
+        }
+    }
+
+    if (bound_port != 0) {
+        struct orig_dst dst = {
+            .ip = ctx->user_ip4,
+            .port = ctx->user_port,
+        };
+        bpf_map_update_elem(&orig_dst_map, &bound_port, &dst, BPF_ANY);
+    }
+
+    ctx->user_ip4 = bpf_htonl(0x7F000001);
+    ctx->user_port = bpf_htons(cfg->redir_port);
     return 1;
 }
 
-// 3. Cgroup sendmsg4 -> Beri SO_MARK 0x1000000 pada UDP lokal router (termasuk DNS 53)
+// 3. Cgroup sendmsg4 -> Tangkap DNS UDP lokal router ke port 1053
 SEC("cgroup/sendmsg4")
 int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
@@ -200,10 +247,6 @@ int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     if (ctx->user_port == bpf_htons(53) && cfg->dns_port > 0) {
         ctx->user_ip4 = bpf_htonl(0x7F000001);
         ctx->user_port = bpf_htons(cfg->dns_port);
-        return 1;
     }
-
-    __u32 mark = cfg->tproxy_mark;
-    bpf_setsockopt(ctx, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
     return 1;
 }
