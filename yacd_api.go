@@ -11,10 +11,16 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-var tailStarted bool
+var (
+	tailStarted  bool
+	delayMu      sync.RWMutex
+	delayHistory = map[string][]map[string]any{}
+	curLogLevel  = "info"
+)
 
 func tailLogFile(path string) {
 	var offset int64
@@ -64,6 +70,31 @@ func tailLogFile(path string) {
 	}
 }
 
+func recordDelay(tag string, ms int) {
+	delayMu.Lock()
+	defer delayMu.Unlock()
+	entry := map[string]any{
+		"time":  time.Now().Format(time.RFC3339),
+		"delay": ms,
+	}
+	h := append(delayHistory[tag], entry)
+	if len(h) > 10 {
+		h = h[len(h)-10:]
+	}
+	delayHistory[tag] = h
+}
+
+func getDelayHistory(tag string) []map[string]any {
+	delayMu.RLock()
+	defer delayMu.RUnlock()
+	if h, ok := delayHistory[tag]; ok && len(h) > 0 {
+		cp := make([]map[string]any, len(h))
+		copy(cp, h)
+		return cp
+	}
+	return []map[string]any{}
+}
+
 func measureOutboundDelay(tag string) int {
 	cfgMu.RLock()
 	var targetAddr string
@@ -83,6 +114,7 @@ func measureOutboundDelay(tag string) int {
 	start := time.Now()
 	conn, err := net.DialTimeout("tcp", net.JoinHostPort(targetAddr, strconv.Itoa(targetPort)), 3*time.Second)
 	if err != nil {
+		recordDelay(tag, 0)
 		return 0
 	}
 	_ = conn.Close()
@@ -90,6 +122,7 @@ func measureOutboundDelay(tag string) int {
 	if ms < 1 {
 		ms = 1
 	}
+	recordDelay(tag, ms)
 	return ms
 }
 
@@ -109,17 +142,28 @@ func switchActiveOutbound(newTag string, args []string) {
 	_ = startManagedXray(args, newCfg)
 }
 
-func pushLogLine(line string) {
-	line = strings.TrimSpace(line)
-	if line == "" || strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") {
-		return
+func testAllAndPickBest(args []string) map[string]int {
+	cfgMu.RLock()
+	obs := append([]OutboundInfo(nil), outboundList...)
+	cfgMu.RUnlock()
+
+	bestTag := ""
+	bestMs := 999999
+	resMap := map[string]int{}
+	for _, o := range obs {
+		d := measureOutboundDelay(o.Tag)
+		if d > 0 {
+			resMap[o.Tag] = d
+			if d < bestMs {
+				bestMs = d
+				bestTag = o.Tag
+			}
+		}
 	}
-	logMu.Lock()
-	logRing = append(logRing, line)
-	if len(logRing) > 200 {
-		logRing = logRing[len(logRing)-200:]
+	if bestTag != "" {
+		switchActiveOutbound(bestTag, args)
 	}
-	logMu.Unlock()
+	return resMap
 }
 
 func startYacdBridge(args []string) {
@@ -179,6 +223,12 @@ func startYacdBridge(args []string) {
 	mux.HandleFunc("/configs", cors(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodPatch || r.Method == http.MethodPut {
+			var patch map[string]any
+			if json.NewDecoder(r.Body).Decode(&patch) == nil {
+				if lvl, ok := patch["log-level"].(string); ok && lvl != "" {
+					curLogLevel = lvl
+				}
+			}
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -190,7 +240,7 @@ func startYacdBridge(args []string) {
 			"mixed-port":  7890,
 			"allow-lan":   true,
 			"mode":        "rule",
-			"log-level":   "info",
+			"log-level":   curLogLevel,
 		})
 	}))
 
@@ -212,15 +262,18 @@ func startYacdBridge(args []string) {
 				"name":    o.Tag,
 				"type":    strings.ToUpper(o.Proto),
 				"udp":     true,
-				"history": []any{},
+				"history": getDelayHistory(o.Tag),
 			}
 		}
 		if sel == "" && len(names) > 0 {
 			sel = names[0]
 		}
-		proxies["GLOBAL"] = map[string]any{
-			"name":    "GLOBAL",
-			"type":    "Selector",
+		if names == nil {
+			names = []string{}
+		}
+		proxies["URL-Test"] = map[string]any{
+			"name":    "URL-Test",
+			"type":    "URLTest",
 			"now":     sel,
 			"all":     names,
 			"history": []any{},
@@ -229,7 +282,14 @@ func startYacdBridge(args []string) {
 			"name":    "PROXY",
 			"type":    "Selector",
 			"now":     sel,
-			"all":     names,
+			"all":     append([]string{"URL-Test"}, names...),
+			"history": []any{},
+		}
+		proxies["GLOBAL"] = map[string]any{
+			"name":    "GLOBAL",
+			"type":    "Selector",
+			"now":     sel,
+			"all":     append([]string{"PROXY", "URL-Test"}, names...),
 			"history": []any{},
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"proxies": proxies})
@@ -245,26 +305,8 @@ func startYacdBridge(args []string) {
 		if strings.HasSuffix(decoded, "/delay") {
 			nodeName := strings.TrimSuffix(decoded, "/delay")
 			w.Header().Set("Content-Type", "application/json")
-			if nodeName == "GLOBAL" || nodeName == "PROXY" {
-				cfgMu.RLock()
-				obs := append([]OutboundInfo(nil), outboundList...)
-				cfgMu.RUnlock()
-				bestTag := ""
-				bestMs := 999999
-				resMap := map[string]int{}
-				for _, o := range obs {
-					d := measureOutboundDelay(o.Tag)
-					if d > 0 {
-						resMap[o.Tag] = d
-						if d < bestMs {
-							bestMs = d
-							bestTag = o.Tag
-						}
-					}
-				}
-				if bestTag != "" {
-					switchActiveOutbound(bestTag, args)
-				}
+			if nodeName == "GLOBAL" || nodeName == "PROXY" || nodeName == "URL-Test" {
+				resMap := testAllAndPickBest(args)
 				_ = json.NewEncoder(w).Encode(resMap)
 				return
 			}
@@ -283,7 +325,11 @@ func startYacdBridge(args []string) {
 				Name string `json:"name"`
 			}
 			if json.NewDecoder(r.Body).Decode(&body) == nil && body.Name != "" {
-				switchActiveOutbound(body.Name, args)
+				if body.Name == "URL-Test" {
+					testAllAndPickBest(args)
+				} else if body.Name != "PROXY" {
+					switchActiveOutbound(body.Name, args)
+				}
 			}
 			w.WriteHeader(http.StatusNoContent)
 			return
@@ -299,25 +345,7 @@ func startYacdBridge(args []string) {
 		}
 		if strings.HasSuffix(decoded, "/delay") {
 			w.Header().Set("Content-Type", "application/json")
-			cfgMu.RLock()
-			obs := append([]OutboundInfo(nil), outboundList...)
-			cfgMu.RUnlock()
-			bestTag := ""
-			bestMs := 999999
-			resMap := map[string]int{}
-			for _, o := range obs {
-				d := measureOutboundDelay(o.Tag)
-				if d > 0 {
-					resMap[o.Tag] = d
-					if d < bestMs {
-						bestMs = d
-						bestTag = o.Tag
-					}
-				}
-			}
-			if bestTag != "" {
-				switchActiveOutbound(bestTag, args)
-			}
+			resMap := testAllAndPickBest(args)
 			_ = json.NewEncoder(w).Encode(resMap)
 			return
 		}
@@ -381,12 +409,26 @@ func startYacdBridge(args []string) {
 		logMu.Unlock()
 		_, _ = w.Write([]byte(out + "\n"))
 	}))
-
+	
 	srv := &http.Server{
 		Addr:    ":9090",
 		Handler: mux,
 	}
+	
 	go func() {
 		_ = srv.ListenAndServe()
 	}()
+}
+
+func pushLogLine(line string) {
+	line = strings.TrimSpace(line)
+	if line == "" || strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") {
+		return
+	}
+	logMu.Lock()
+	logRing = append(logRing, line)
+	if len(logRing) > 200 {
+		logRing = logRing[len(logRing)-200:]
+	}
+	logMu.Unlock()
 }
