@@ -126,6 +126,25 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			continue
 		}
 
+		// Auto-migrate deprecated wsSettings.headers.Host -> wsSettings.host untuk Xray 26.12+
+		if stream, ok := m["streamSettings"].(map[string]any); ok {
+			if ws, ok := stream["wsSettings"].(map[string]any); ok {
+				if hdrs, ok := ws["headers"].(map[string]any); ok {
+					for hk, hv := range hdrs {
+						if strings.EqualFold(hk, "Host") {
+							if hs, ok := hv.(string); ok && hs != "" {
+								ws["host"] = hs
+							}
+							delete(hdrs, hk)
+						}
+					}
+					if len(hdrs) == 0 {
+						delete(ws, "headers")
+					}
+				}
+			}
+		}
+
 		addr := ""
 		port := 0
 		if settings, ok := m["settings"].(map[string]any); ok {
@@ -135,6 +154,24 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 					if p, ok := v0["port"].(float64); ok {
 						port = int(p)
 					}
+					// Auto-migrate VLESS vnext -> flat settings untuk Xray 26.12+
+					if proto == "vless" {
+						flat := map[string]any{
+							"address": addr,
+							"port":    port,
+						}
+						if users, ok := v0["users"].([]any); ok && len(users) > 0 {
+							if u0, ok := users[0].(map[string]any); ok {
+								for uk, uv := range u0 {
+									flat[uk] = uv
+								}
+							}
+						}
+						if _, hasEnc := flat["encryption"]; !hasEnc {
+							flat["encryption"] = "none"
+						}
+						m["settings"] = flat
+					}
 				}
 			} else if servers, ok := settings["servers"].([]any); ok && len(servers) > 0 {
 				if s0, ok := servers[0].(map[string]any); ok {
@@ -142,6 +179,11 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 					if p, ok := s0["port"].(float64); ok {
 						port = int(p)
 					}
+				}
+			} else {
+				addr, _ = settings["address"].(string)
+				if p, ok := settings["port"].(float64); ok {
+					port = int(p)
 				}
 			}
 		}
