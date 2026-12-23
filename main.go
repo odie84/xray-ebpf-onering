@@ -42,6 +42,8 @@ type YacdConnMeta struct {
 	DNSMode         string `json:"dnsMode"`
 	Process         string `json:"process"`
 	ProcessPath     string `json:"processPath"`
+	SpecialProxy    string `json:"specialProxy"`
+	UID             int    `json:"uid"`
 }
 
 type YacdConn struct {
