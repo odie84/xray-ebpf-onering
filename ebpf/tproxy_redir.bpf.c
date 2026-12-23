@@ -57,7 +57,7 @@ static __always_inline int is_fakeip_ipv4(__u32 ip_be) {
     return (ip & 0xFFFE0000) == 0xC6120000;
 }
 
-// 1. TCX Ingress di br-lan & lo -> Assign TCP & UDP langsung ke TProxy Xray (9898) / DNS (1053)
+// 1. TCX Ingress di br-lan & lo -> Assign TCP & UDP langsung ke TProxy Xray (0.0.0.0:9898) / DNS (0.0.0.0:1053)
 SEC("tc")
 int tcx_tproxy_ingress(struct __sk_buff *skb) {
     void *data_end = (void *)(long)skb->data_end;
@@ -112,7 +112,7 @@ int tcx_tproxy_ingress(struct __sk_buff *skb) {
             target_port = cfg->dns_port;
         }
         tuple.ipv4.saddr = iph->saddr;
-        tuple.ipv4.daddr = bpf_htonl(0x7F000001);
+        tuple.ipv4.daddr = 0; // INADDR_ANY (0.0.0.0) agar cocok dengan listener Xray!
         tuple.ipv4.sport = tcph->source;
         tuple.ipv4.dport = bpf_htons(target_port);
 
@@ -137,7 +137,7 @@ int tcx_tproxy_ingress(struct __sk_buff *skb) {
             target_port = cfg->dns_port;
         }
         tuple.ipv4.saddr = iph->saddr;
-        tuple.ipv4.daddr = bpf_htonl(0x7F000001);
+        tuple.ipv4.daddr = 0; // INADDR_ANY (0.0.0.0) agar cocok dengan listener Xray!
         tuple.ipv4.sport = udph->source;
         tuple.ipv4.dport = bpf_htons(target_port);
 
