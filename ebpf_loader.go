@@ -5,11 +5,9 @@ import (
 	_ "embed"
 	"encoding/binary"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 
@@ -23,24 +21,15 @@ var nativeBpfObj []byte
 
 type bpfConfig struct {
 	TproxyPort uint16
-	RedirPort  uint16
 	DnsPort    uint16
-	Pad        uint16
 	BypassMark uint32
 	TproxyMark uint32
-}
-
-type bpfOrigDst struct {
-	IP   uint32
-	Port uint16
-	Pad  uint16
 }
 
 var (
 	bpfMu    sync.RWMutex
 	bpfColl  *ebpf.Collection
 	bpfLinks []link.Link
-	redirLn  net.Listener
 )
 
 func syncBypassPids() {
@@ -63,102 +52,6 @@ func syncBypassPids() {
 		_ = pm.Put(childPid, val)
 	}
 	cmdMu.Unlock()
-}
-
-func startLocalRedirBridge(redirPort int, socksPort int) {
-	if redirLn != nil {
-		_ = redirLn.Close()
-		redirLn = nil
-	}
-	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", redirPort))
-	if err != nil {
-		pushLogLine("redir bridge listen failed: " + err.Error())
-		return
-	}
-	redirLn = ln
-
-	go func() {
-		for {
-			clientConn, err := ln.Accept()
-			if err != nil {
-				return
-			}
-			go handleRedirConn(clientConn, socksPort)
-		}
-	}()
-}
-
-func handleRedirConn(c net.Conn, socksPort int) {
-	defer func() {
-		_ = recover()
-		_ = c.Close()
-	}()
-
-	tcpAddr, ok := c.RemoteAddr().(*net.TCPAddr)
-	if !ok {
-		return
-	}
-
-	bpfMu.RLock()
-	coll := bpfColl
-	if coll == nil {
-		bpfMu.RUnlock()
-		return
-	}
-	m := coll.Maps["orig_dst_map"]
-	if m == nil {
-		bpfMu.RUnlock()
-		return
-	}
-
-	sport := uint16(tcpAddr.Port)
-	var dst bpfOrigDst
-	err := m.Lookup(sport, &dst)
-	if err == nil {
-		_ = m.Delete(sport)
-	}
-	bpfMu.RUnlock()
-	if err != nil {
-		return
-	}
-
-	var ipBytes [4]byte
-	binary.LittleEndian.PutUint32(ipBytes[:], dst.IP)
-	var portBytes [2]byte
-	binary.LittleEndian.PutUint16(portBytes[:], dst.Port)
-	dstPort := int(binary.BigEndian.Uint16(portBytes[:]))
-	if dstPort <= 0 {
-		return
-	}
-
-	sConn, err := net.Dial("tcp", net.JoinHostPort("127.0.0.1", strconv.Itoa(socksPort)))
-	if err != nil {
-		return
-	}
-	defer sConn.Close()
-
-	if _, err := sConn.Write([]byte{0x05, 0x01, 0x00}); err != nil {
-		return
-	}
-	var authResp [2]byte
-	if _, err := io.ReadFull(sConn, authResp[:]); err != nil || authResp[1] != 0x00 {
-		return
-	}
-
-	req := []byte{0x05, 0x01, 0x00, 0x01, ipBytes[0], ipBytes[1], ipBytes[2], ipBytes[3], byte(dstPort >> 8), byte(dstPort)}
-	if _, err := sConn.Write(req); err != nil {
-		return
-	}
-	var rep [10]byte
-	if _, err := io.ReadFull(sConn, rep[:]); err != nil || rep[1] != 0x00 {
-		return
-	}
-
-	go func() {
-		_, _ = io.Copy(sConn, c)
-		_ = sConn.Close()
-	}()
-	_, _ = io.Copy(c, sConn)
 }
 
 func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
@@ -187,12 +80,9 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 	bpfColl = coll
 	bpfMu.Unlock()
 
-	redirPort := 9797
 	cfg := bpfConfig{
 		TproxyPort: uint16(tproxyPort),
-		RedirPort:  uint16(redirPort),
 		DnsPort:    uint16(dnsPort),
-		Pad:        0,
 		BypassMark: 666,
 		TproxyMark: 0x1000000,
 	}
@@ -207,7 +97,6 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 	}
 
 	syncBypassPids()
-	startLocalRedirBridge(redirPort, 7890)
 
 	iface, err := net.InterfaceByName(lanIf)
 	if err != nil {
@@ -248,15 +137,11 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 		}
 	}
 
-	pushLogLine(fmt.Sprintf("Native eBPF attached on %s (TProxy:%d, RedirBridge:%d->7890, DNS:%d)", lanIf, tproxyPort, redirPort, dnsPort))
+	pushLogLine(fmt.Sprintf("Native eBPF attached on %s (TProxy:%d, DNS:%d)", lanIf, tproxyPort, dnsPort))
 	return nil
 }
 
 func stopNativeEbpf() {
-	if redirLn != nil {
-		_ = redirLn.Close()
-		redirLn = nil
-	}
 	for _, l := range bpfLinks {
 		_ = l.Close()
 	}
