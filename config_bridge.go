@@ -3,87 +3,60 @@ package main
 import (
 	"encoding/json"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 )
-
-var (
-	groupDefaults = map[string]string{
-		"Proxy":  "AUTO",
-		"Region": "",
-		"Google": "",
-		"Games":  "DIRECT",
-		"AUTO":   "",
-	}
-	groupRuleMap = map[string]string{}
-)
-
-func pushLogLine(line string) {
-	line = strings.TrimSpace(line)
-	if line == "" {
-		return
-	}
-	logMu.Lock()
-	logRing = append(logRing, line)
-	if len(logRing) > 200 {
-		logRing = logRing[len(logRing)-200:]
-	}
-	logMu.Unlock()
-
-	if strings.Contains(line, " accepted ") {
-		parseAccessLine(line)
-	}
-}
 
 func parseAccessLine(line string) {
 	if strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") {
 		return
 	}
 	parts := strings.Fields(line)
-	var src, dst, chain string
-	for i := 0; i < len(parts); i++ {
-		if parts[i] == "from" && i+1 < len(parts) {
-			src = parts[i+1]
-		}
-		if parts[i] == "accepted" && i+1 < len(parts) {
-			dst = parts[i+1]
-		}
-	}
-	if idx := strings.LastIndex(line, "["); idx != -1 {
-		if end := strings.LastIndex(line, "]"); end > idx {
-			chain = line[idx+1 : end]
-		}
-	}
-	if dst == "" {
+	if len(parts) < 5 {
 		return
 	}
-	netType := "tcp"
-	if strings.HasPrefix(dst, "udp:") {
-		netType = "udp"
-		dst = strings.TrimPrefix(dst, "udp:")
-	} else {
-		dst = strings.TrimPrefix(dst, "tcp:")
-	}
-	srcIP, srcPort, err := net.SplitHostPort(src)
-	if err != nil {
-		srcIP = src
-	}
-	dstHost, dstPort, err := net.SplitHostPort(dst)
-	if err != nil {
-		dstHost = dst
-	}
-	outTag := selectedTag
-	if outTag == "" {
-		outTag = "Proxy"
-	}
-	if arrow := strings.Index(chain, "->"); arrow != -1 {
-		t := strings.TrimSpace(chain[arrow+2:])
-		if t != "" {
-			outTag = t
+
+	var srcRaw, dstRaw string
+	for i := 0; i < len(parts)-1; i++ {
+		if parts[i] == "from" {
+			srcRaw = parts[i+1]
 		}
+		if parts[i] == "accepted" {
+			dstRaw = parts[i+1]
+		}
+	}
+	if srcRaw == "" || dstRaw == "" {
+		return
+	}
+
+	netProto := "tcp"
+	if strings.HasPrefix(dstRaw, "udp:") {
+		netProto = "udp"
+	}
+	srcClean := strings.TrimPrefix(strings.TrimPrefix(srcRaw, "tcp:"), "udp:")
+	dstClean := strings.TrimPrefix(strings.TrimPrefix(dstRaw, "tcp:"), "udp:")
+
+	srcIP, srcPort := splitHostPortSafe(srcClean)
+	dstHost, dstPort := splitHostPortSafe(dstClean)
+
+	ruleName := "Match"
+	chainTag := ""
+	if idx := strings.Index(line, "["); idx >= 0 {
+		if end := strings.Index(line[idx:], "]"); end > 0 {
+			bracket := line[idx+1 : idx+end]
+			if arrow := strings.Index(bracket, "->"); arrow >= 0 {
+				ruleName = strings.TrimSpace(bracket[:arrow])
+				chainTag = strings.TrimSpace(bracket[arrow+2:])
+			} else {
+				chainTag = strings.TrimSpace(bracket)
+			}
+		}
+	}
+
+	chains := []string{}
+	if chainTag != "" {
+		chains = []string{chainTag}
 	}
 
 	connMu.Lock()
@@ -91,19 +64,18 @@ func parseAccessLine(line string) {
 	c := YacdConn{
 		ID: fmt.Sprintf("xr-%d", connSeq),
 		Metadata: YacdConnMeta{
-			Network:         netType,
-			Type:            "TProxy",
+			Network:         netProto,
+			Type:            "eBPF",
 			SourceIP:        srcIP,
-			SourcePort:      srcPort,
 			DestinationIP:   dstHost,
+			SourcePort:      srcPort,
 			DestinationPort: dstPort,
 			Host:            dstHost,
 			DNSMode:         "normal",
 		},
-		Start:       time.Now().UTC().Format(time.RFC3339),
-		Chains:      []string{outTag, "Proxy"},
-		Rule:        "Match",
-		RulePayload: outTag,
+		Start:  parts[0] + "T" + parts[1] + "Z",
+		Chains: chains,
+		Rule:   ruleName,
 	}
 	recentConn = append(recentConn, c)
 	if len(recentConn) > 60 {
@@ -112,197 +84,183 @@ func parseAccessLine(line string) {
 	connMu.Unlock()
 }
 
-func normalizeOutboundForXray26(m map[string]any) {
-	settings, ok := m["settings"].(map[string]any)
-	if !ok || settings == nil {
-		return
+func splitHostPortSafe(hp string) (string, string) {
+	if idx := strings.LastIndex(hp, ":"); idx >= 0 {
+		return hp[:idx], hp[idx+1:]
 	}
-	if vnext, ok := settings["vnext"].([]any); ok && len(vnext) > 0 {
-		if srv, ok := vnext[0].(map[string]any); ok {
-			if addr, ok := srv["address"]; ok {
-				settings["address"] = addr
-			}
-			if port, ok := srv["port"]; ok {
-				settings["port"] = port
-			}
-			if users, ok := srv["users"].([]any); ok && len(users) > 0 {
-				if u, ok := users[0].(map[string]any); ok {
-					for k, v := range u {
-						if _, exists := settings[k]; !exists {
-							settings[k] = v
-						}
-					}
-				}
-			}
-		}
-		delete(settings, "vnext")
-	}
-	if stream, ok := m["streamSettings"].(map[string]any); ok && stream != nil {
-		if ws, ok := stream["wsSettings"].(map[string]any); ok && ws != nil {
-			if hdrs, ok := ws["headers"].(map[string]any); ok && hdrs != nil {
-				for hk, hv := range hdrs {
-					if strings.EqualFold(hk, "host") {
-						if _, hasTopHost := ws["host"]; !hasTopHost {
-							ws["host"] = hv
-						}
-						delete(hdrs, hk)
-						break
-					}
-				}
-			}
-		}
-	}
+	return hp, ""
 }
 
-func extractServerAddr(ob map[string]any) (string, int) {
-	settings, _ := ob["settings"].(map[string]any)
-	if settings == nil {
-		return "", 0
-	}
-	if vnext, ok := settings["vnext"].([]any); ok && len(vnext) > 0 {
-		if srv, ok := vnext[0].(map[string]any); ok {
-			addr, _ := srv["address"].(string)
-			port, _ := srv["port"].(float64)
-			return addr, int(port)
-		}
-	}
-	if servers, ok := settings["servers"].([]any); ok && len(servers) > 0 {
-		if srv, ok := servers[0].(map[string]any); ok {
-			addr, _ := srv["address"].(string)
-			port, _ := srv["port"].(float64)
-			return addr, int(port)
-		}
-	}
-	addr, _ := settings["address"].(string)
-	port, _ := settings["port"].(float64)
-	return addr, int(port)
-}
+func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundInfo, string, []YacdRule) {
+	rtDir := "/tmp/.xbox-xr-rt"
+	_ = os.MkdirAll(rtDir, 0755)
+	outPath := filepath.Join(rtDir, "xray-yacd.json")
 
-func classifyRuleGroup(m map[string]any) string {
-	if doms, ok := m["domain"].([]any); ok {
-		for _, d := range doms {
-			ds := strings.ToLower(fmt.Sprint(d))
-			if strings.Contains(ds, "google") || strings.Contains(ds, "youtube") || strings.Contains(ds, "openai") {
-				return "Google"
-			}
-			if strings.Contains(ds, "games") {
-				return "Games"
-			}
-			if strings.HasSuffix(ds, ".id") || ds == "domain:id" {
-				return "Region"
-			}
-		}
+	raw, err := os.ReadFile(origPath)
+	if err != nil {
+		return origPath, nil, "", nil
 	}
-	if ips, ok := m["ip"].([]any); ok {
-		for _, ip := range ips {
-			is := strings.ToLower(fmt.Sprint(ip))
-			if strings.Contains(is, "geoip:id") {
-				return "Region"
-			}
-		}
-	}
-	return ""
-}
 
-func parseXrayRules(rules []any, fallbackProxy string) []YacdRule {
-	var out []YacdRule
-	for _, r := range rules {
-		m, ok := r.(map[string]any)
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return origPath, nil, "", nil
+	}
+
+	var obsList []OutboundInfo
+	var proxyTags []string
+	var firstProxy string
+	hasBalancer := false
+
+	rawObs, _ := doc["outbounds"].([]any)
+	for _, item := range rawObs {
+		m, ok := item.(map[string]any)
 		if !ok {
 			continue
 		}
-		target, _ := m["outboundTag"].(string)
-		if bTag, ok := m["balancerTag"].(string); ok && bTag != "" {
-			target = "Proxy"
-		}
-		if target == "api" || target == "dns-out" {
+		tag, _ := m["tag"].(string)
+		proto, _ := m["protocol"].(string)
+		if tag == "" || proto == "" {
 			continue
 		}
-		if grp := classifyRuleGroup(m); grp != "" {
-			target = grp
+		if proto == "freedom" || proto == "blackhole" || proto == "dns" || tag == "api" || tag == "direct" || tag == "block" {
+			continue
 		}
-		if strings.EqualFold(target, "direct") {
-			target = "DIRECT"
-		} else if strings.EqualFold(target, "block") {
-			target = "REJECT"
+
+		addr := ""
+		port := 0
+		if settings, ok := m["settings"].(map[string]any); ok {
+			if vnext, ok := settings["vnext"].([]any); ok && len(vnext) > 0 {
+				if v0, ok := vnext[0].(map[string]any); ok {
+					addr, _ = v0["address"].(string)
+					if p, ok := v0["port"].(float64); ok {
+						port = int(p)
+					}
+				}
+			} else if servers, ok := settings["servers"].([]any); ok && len(servers) > 0 {
+				if s0, ok := servers[0].(map[string]any); ok {
+					addr, _ = s0["address"].(string)
+					if p, ok := s0["port"].(float64); ok {
+						port = int(p)
+					}
+				}
+			}
 		}
+
+		obsList = append(obsList, OutboundInfo{
+			Tag:     tag,
+			Proto:   proto,
+			Address: addr,
+			Port:    port,
+		})
+		proxyTags = append(proxyTags, tag)
+		if firstProxy == "" {
+			firstProxy = tag
+		}
+	}
+
+	routing, _ := doc["routing"].(map[string]any)
+	if routing == nil {
+		routing = map[string]any{}
+		doc["routing"] = routing
+	}
+
+	var activeBalancerTag string
+	if bals, ok := routing["balancers"].([]any); ok && len(bals) > 0 {
+		hasBalancer = true
+		if b0, ok := bals[0].(map[string]any); ok {
+			activeBalancerTag, _ = b0["tag"].(string)
+		}
+	}
+
+	sel := forcedTag
+	if sel == "" {
+		if b, err := os.ReadFile(filepath.Join(rtDir, "selected_proxy.txt")); err == nil {
+			s := strings.TrimSpace(string(b))
+			if s != "" {
+				sel = s
+			}
+		}
+	}
+	if sel == "" {
+		if hasBalancer && activeBalancerTag != "" {
+			sel = activeBalancerTag
+		} else {
+			sel = firstProxy
+		}
+	}
+
+	rules, _ := routing["rules"].([]any)
+	var parsedRules []YacdRule
+	for _, rItem := range rules {
+		rm, ok := rItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		target, _ := rm["outboundTag"].(string)
 		if target == "" {
-			target = fallbackProxy
+			target, _ = rm["balancerTag"].(string)
 		}
-		if doms, ok := m["domain"].([]any); ok {
+		if target == "api" {
+			continue
+		}
+
+		if sel != "" && sel != activeBalancerTag && target != "" && target != "direct" && target != "block" && target != "dns-out" {
+			delete(rm, "balancerTag")
+			rm["outboundTag"] = sel
+			target = sel
+		}
+
+		rType := "Rule"
+		payload := ""
+		if doms, ok := rm["domain"].([]any); ok && len(doms) > 0 {
+			rType = "Domain"
+			var ss []string
 			for _, d := range doms {
 				if ds, ok := d.(string); ok {
-					out = append(out, YacdRule{Type: "Domain", Payload: ds, Proxy: target})
+					ss = append(ss, ds)
 				}
 			}
-		}
-		if ips, ok := m["ip"].([]any); ok {
+			payload = strings.Join(ss, ", ")
+		} else if ips, ok := rm["ip"].([]any); ok && len(ips) > 0 {
+			rType = "IPCIDR"
+			var ss []string
 			for _, ip := range ips {
 				if is, ok := ip.(string); ok {
-					out = append(out, YacdRule{Type: "IPCIDR", Payload: is, Proxy: target})
+					ss = append(ss, is)
 				}
 			}
+			payload = strings.Join(ss, ", ")
+		} else if netStr, ok := rm["network"].(string); ok && netStr != "" {
+			rType = "Network"
+			payload = netStr
 		}
-		if port, ok := m["port"].(string); ok && port != "" {
-			out = append(out, YacdRule{Type: "DstPort", Payload: port, Proxy: target})
+		if target == "" {
+			target = sel
 		}
-		if netw, ok := m["network"].(string); ok && netw != "" {
-			out = append(out, YacdRule{Type: "Network", Payload: netw, Proxy: target})
-		}
+		parsedRules = append(parsedRules, YacdRule{
+			Type:    rType,
+			Payload: payload,
+			Proxy:   target,
+		})
 	}
-	out = append(out, YacdRule{Type: "Match", Payload: "ALL", Proxy: "Proxy"})
-	return out
-}
-
-func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundInfo, string, []YacdRule) {
-	raw, err := os.ReadFile(srcPath)
-	if err != nil {
-		return srcPath, nil, "", nil
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return srcPath, nil, "", nil
-	}
-
-	rtDir := "/tmp/.xbox-xr-rt"
-	_ = os.MkdirAll(rtDir, 0755)
-	accFile := filepath.Join(rtDir, "access.log")
-	errFile := filepath.Join(rtDir, "error.log")
-	_ = os.WriteFile(accFile, nil, 0644)
-	_ = os.WriteFile(errFile, nil, 0644)
-
-	logCfg, _ := doc["log"].(map[string]any)
-	if logCfg == nil {
-		logCfg = map[string]any{}
-	}
-	logCfg["loglevel"] = "info"
-	logCfg["access"] = accFile
-	logCfg["error"] = errFile
-	doc["log"] = logCfg
-
-	doc["stats"] = map[string]any{}
-	doc["api"] = map[string]any{
-		"tag":      "api",
-		"services": []string{"StatsService"},
-	}
-	pol, _ := doc["policy"].(map[string]any)
-	if pol == nil {
-		pol = map[string]any{}
-	}
-	sysPol, _ := pol["system"].(map[string]any)
-	if sysPol == nil {
-		sysPol = map[string]any{}
-	}
-	sysPol["statsOutboundUplink"] = true
-	sysPol["statsOutboundDownlink"] = true
-	pol["system"] = sysPol
-	doc["policy"] = pol
 
 	inbounds, _ := doc["inbounds"].([]any)
 	hasApiIn := false
+	hasTproxyIn := false
+	hasDnsIn := false
 	for _, inb := range inbounds {
-		if m, ok := inb.(map[string]any); ok && m["tag"] == "api" {
-			hasApiIn = true
+		if m, ok := inb.(map[string]any); ok {
+			if t, _ := m["tag"].(string); t == "api" {
+				hasApiIn = true
+			}
+			if p, ok := m["port"].(float64); ok {
+				if int(p) == 9898 {
+					hasTproxyIn = true
+				}
+				if int(p) == 1053 {
+					hasDnsIn = true
+				}
+			}
 		}
 	}
 	if !hasApiIn {
@@ -313,140 +271,29 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 			"protocol": "dokodemo-door",
 			"settings": map[string]any{"address": "127.0.0.1"},
 		})
-		doc["inbounds"] = inbounds
 	}
-
-		hasRedirIn := false
-	for _, inb := range inbounds {
-		if m, ok := inb.(map[string]any); ok {
-			if p, ok := m["port"].(float64); ok && int(p) == 9797 {
-				hasRedirIn = true
-			}
-		}
-	}
-	if !hasRedirIn {
+	if !hasTproxyIn {
 		inbounds = append(inbounds, map[string]any{
-			"tag":      "redir-in",
-			"port":     9797,
+			"tag":      "tproxy-in",
+			"port":     9898,
 			"protocol": "dokodemo-door",
-			"settings": map[string]any{
-				"network":        "tcp",
-				"followRedirect": true,
-			},
-			"sniffing": map[string]any{
-				"enabled":      true,
-				"destOverride": []string{"http", "tls", "quic"},
-			},
-			"streamSettings": map[string]any{
-				"sockopt": map[string]any{
-					"tproxy": "redirect",
-				},
-			},
+			"settings": map[string]any{"network": "tcp,udp", "followRedirect": true},
+			"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
+			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
 		})
-		doc["inbounds"] = inbounds
 	}
+	if !hasDnsIn {
+		inbounds = append(inbounds, map[string]any{
+			"tag":      "dns-in",
+			"port":     1053,
+			"protocol": "dokodemo-door",
+			"settings": map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp"},
+		})
+	}
+	doc["inbounds"] = inbounds
 
-	rawOutbounds, _ := doc["outbounds"].([]any)
-	var list []OutboundInfo
-	var reordered []any
-	var topObj any
-
-	for _, ob := range rawOutbounds {
-		m, ok := ob.(map[string]any)
-		if !ok {
-			reordered = append(reordered, ob)
-			continue
-		}
-		normalizeOutboundForXray26(m)
-		tag, _ := m["tag"].(string)
-		proto, _ := m["protocol"].(string)
-		if tag == "" {
-			tag = proto
-		}
-		if proto != "freedom" && proto != "blackhole" && proto != "dns" && tag != "api" {
-			addr, port := extractServerAddr(m)
-			list = append(list, OutboundInfo{Tag: tag, Proto: proto, Address: addr, Port: port})
-			if forceTopTag != "" && forceTopTag != "AUTO" && tag == forceTopTag {
-				topObj = ob
-				continue
-			}
-		}
-		reordered = append(reordered, ob)
-	}
-	if topObj != nil {
-		reordered = append([]any{topObj}, reordered...)
-		doc["outbounds"] = reordered
-	}
-
-	routing, _ := doc["routing"].(map[string]any)
-	if routing == nil {
-		routing = map[string]any{"domainStrategy": "AsIs"}
-	}
-	rules, _ := routing["rules"].([]any)
-	hasApiRule := false
-	hasBalancer := false
-
-	// Reset & deteksi default grup Region, Google, Games dari rules config.json
-	if groupDefaults["Region"] == "" && len(list) > 0 {
-		groupDefaults["Region"] = list[len(list)-1].Tag
-	}
-	if groupDefaults["Google"] == "" && len(list) > 0 {
-		if len(list) > 1 {
-			groupDefaults["Google"] = list[1].Tag
-		} else {
-			groupDefaults["Google"] = list[0].Tag
-		}
-	}
-	if len(list) > 0 && groupDefaults["AUTO"] == "" {
-		groupDefaults["AUTO"] = list[0].Tag
-	}
-
-	for _, r := range rules {
-		m, ok := r.(map[string]any)
-		if !ok {
-			continue
-		}
-		if m["outboundTag"] == "api" {
-			hasApiRule = true
-		}
-		grp := classifyRuleGroup(m)
-		if grp != "" {
-			if selNode, ok := groupRuleMap[grp]; ok && selNode != "" {
-				if strings.EqualFold(selNode, "DIRECT") {
-					m["outboundTag"] = "direct"
-				} else if selNode == "Proxy" {
-					if groupDefaults["Proxy"] == "AUTO" {
-						delete(m, "outboundTag")
-						m["balancerTag"] = "proxy-balancer"
-					} else {
-						m["outboundTag"] = groupDefaults["Proxy"]
-					}
-				} else {
-					delete(m, "balancerTag")
-					m["outboundTag"] = selNode
-				}
-			} else if origOut, ok := m["outboundTag"].(string); ok && origOut != "" {
-				if strings.EqualFold(origOut, "direct") {
-					groupDefaults[grp] = "DIRECT"
-				} else {
-					groupDefaults[grp] = origOut
-				}
-			}
-		}
-		if bTag, ok := m["balancerTag"].(string); ok && bTag != "" {
-			hasBalancer = true
-			if forceTopTag != "" && forceTopTag != "AUTO" {
-				delete(m, "balancerTag")
-				if strings.EqualFold(forceTopTag, "DIRECT") {
-					m["outboundTag"] = "direct"
-				} else {
-				m["outboundTag"] = forceTopTag
-				}
-			}
-		}
-	}
 	hasDnsOut := false
-	for _, ob := range outbounds {
+	for _, ob := range rawObs {
 		if m, ok := ob.(map[string]any); ok {
 			if t, _ := m["tag"].(string); t == "dns-out" {
 				hasDnsOut = true
@@ -454,11 +301,54 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 		}
 	}
 	if !hasDnsOut {
-		outbounds = append(outbounds, map[string]any{
+		rawObs = append(rawObs, map[string]any{
 			"tag":      "dns-out",
 			"protocol": "dns",
 		})
-		doc["outbounds"] = outbounds
+		doc["outbounds"] = rawObs
+	}
+
+	if _, ok := doc["api"]; !ok {
+		doc["api"] = map[string]any{
+			"tag":      "api",
+			"services": []string{"StatsService"},
+		}
+	}
+	if _, ok := doc["stats"]; !ok {
+		doc["stats"] = map[string]any{}
+	}
+
+	policy, _ := doc["policy"].(map[string]any)
+	if policy == nil {
+		policy = map[string]any{}
+		doc["policy"] = policy
+	}
+	sysPol, _ := policy["system"].(map[string]any)
+	if sysPol == nil {
+		sysPol = map[string]any{}
+		policy["system"] = sysPol
+	}
+	sysPol["statsOutboundUplink"] = true
+	sysPol["statsOutboundDownlink"] = true
+
+	logCfg, _ := doc["log"].(map[string]any)
+	if logCfg == nil {
+		logCfg = map[string]any{}
+		doc["log"] = logCfg
+	}
+	logCfg["access"] = filepath.Join(rtDir, "access.log")
+	logCfg["error"] = filepath.Join(rtDir, "error.log")
+	if lvl, _ := logCfg["loglevel"].(string); lvl == "" || lvl == "none" {
+		logCfg["loglevel"] = "warning"
+	}
+
+	hasApiRule := false
+	for _, rItem := range rules {
+		if rm, ok := rItem.(map[string]any); ok {
+			if t, _ := rm["outboundTag"].(string); t == "api" {
+				hasApiRule = true
+			}
+		}
 	}
 
 	dnsRule := map[string]any{
@@ -479,23 +369,11 @@ func buildRuntimeConfig(srcPath string, forceTopTag string) (string, []OutboundI
 		rules = append([]any{dnsRule}, rules...)
 	}
 	routing["rules"] = rules
-	doc["routing"] = routing
-	active := "AUTO"
-	if !hasBalancer && len(list) > 0 {
-		active = list[0].Tag
-	}
-	if forceTopTag != "" {
-		active = forceTopTag
-	}
-	groupDefaults["Proxy"] = active
-	parsedRules := parseXrayRules(rules, active)
-	outBytes, err := json.MarshalIndent(doc, "", "  ")
+
+	encoded, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return srcPath, list, active, parsedRules
+		return origPath, obsList, sel, parsedRules
 	}
-	tmpCfg := filepath.Join(rtDir, "xray-yacd.json")
-	if err := os.WriteFile(tmpCfg, outBytes, 0644); err != nil {
-		return srcPath, list, active, parsedRules
-	}
-	return tmpCfg, list, active, parsedRules
+	_ = os.WriteFile(outPath, encoded, 0644)
+	return outPath, obsList, sel, parsedRules
 }
