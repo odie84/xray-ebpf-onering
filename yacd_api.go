@@ -4,9 +4,12 @@ import (
 	"bufio"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -24,7 +27,6 @@ func tailLogFile(path string) {
 			continue
 		}
 		if !initialized {
-			// Mulai dari posisi saat ini (atau 8KB terakhir agar riwayat terbaru langsung muncul)
 			if st.Size() > 8192 {
 				offset = st.Size() - 8192
 			} else {
@@ -32,7 +34,6 @@ func tailLogFile(path string) {
 			}
 			initialized = true
 		} else if st.Size() < offset {
-			// File di-reset / truncate
 			offset = 0
 		}
 
@@ -61,6 +62,51 @@ func tailLogFile(path string) {
 		}
 		time.Sleep(350 * time.Millisecond)
 	}
+}
+
+func measureOutboundDelay(tag string) int {
+	cfgMu.RLock()
+	var targetAddr string
+	var targetPort int
+	for _, o := range outboundList {
+		if o.Tag == tag {
+			targetAddr = o.Address
+			targetPort = o.Port
+			break
+		}
+	}
+	cfgMu.RUnlock()
+
+	if targetAddr == "" || targetPort <= 0 {
+		return 0
+	}
+	start := time.Now()
+	conn, err := net.DialTimeout("tcp", net.JoinHostPort(targetAddr, strconv.Itoa(targetPort)), 3*time.Second)
+	if err != nil {
+		return 0
+	}
+	_ = conn.Close()
+	ms := int(time.Since(start).Milliseconds())
+	if ms < 1 {
+		ms = 1
+	}
+	return ms
+}
+
+func switchActiveOutbound(newTag string, args []string) {
+	newTag = strings.TrimSpace(newTag)
+	if newTag == "" || newTag == "DIRECT" || newTag == "REJECT" {
+		return
+	}
+	_ = os.WriteFile(filepath.Join("/tmp/.xbox-xr-rt", "selected_proxy.txt"), []byte(newTag), 0644)
+	cfgMu.Lock()
+	newCfg, obs, sel, rules := buildRuntimeConfig(origCfgPath, newTag)
+	runCfgPath = newCfg
+	outboundList = obs
+	selectedTag = sel
+	yacdRules = rules
+	cfgMu.Unlock()
+	_ = startManagedXray(args, newCfg)
 }
 
 func startYacdBridge(args []string) {
@@ -155,28 +201,89 @@ func startYacdBridge(args []string) {
 	}))
 
 	mux.HandleFunc("/proxies/", cors(func(w http.ResponseWriter, r *http.Request) {
-		name := strings.TrimPrefix(r.URL.Path, "/proxies/")
-		if strings.HasSuffix(name, "/delay") {
+		rawPath := strings.TrimPrefix(r.URL.Path, "/proxies/")
+		decoded, err := url.PathUnescape(rawPath)
+		if err != nil {
+			decoded = rawPath
+		}
+
+		if strings.HasSuffix(decoded, "/delay") {
+			nodeName := strings.TrimSuffix(decoded, "/delay")
 			w.Header().Set("Content-Type", "application/json")
-			_ = json.NewEncoder(w).Encode(map[string]any{"delay": 45})
+			if nodeName == "GLOBAL" || nodeName == "PROXY" {
+				cfgMu.RLock()
+				obs := append([]OutboundInfo(nil), outboundList...)
+				cfgMu.RUnlock()
+				bestTag := ""
+				bestMs := 999999
+				resMap := map[string]int{}
+				for _, o := range obs {
+					d := measureOutboundDelay(o.Tag)
+					if d > 0 {
+						resMap[o.Tag] = d
+						if d < bestMs {
+							bestMs = d
+							bestTag = o.Tag
+						}
+					}
+				}
+				if bestTag != "" {
+					switchActiveOutbound(bestTag, args)
+				}
+				_ = json.NewEncoder(w).Encode(resMap)
+				return
+			}
+			d := measureOutboundDelay(nodeName)
+			if d <= 0 {
+				w.WriteHeader(http.StatusGatewayTimeout)
+				_ = json.NewEncoder(w).Encode(map[string]any{"message": "timeout"})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"delay": d})
 			return
 		}
+
 		if r.Method == http.MethodPut {
 			var body struct {
 				Name string `json:"name"`
 			}
 			if json.NewDecoder(r.Body).Decode(&body) == nil && body.Name != "" {
-				_ = os.WriteFile(filepath.Join("/tmp/.xbox-xr-rt", "selected_proxy.txt"), []byte(body.Name), 0644)
-				cfgMu.Lock()
-				newCfg, obs, sel, rules := buildRuntimeConfig(origCfgPath, body.Name)
-				runCfgPath = newCfg
-				outboundList = obs
-				selectedTag = sel
-				yacdRules = rules
-				cfgMu.Unlock()
-				_ = startManagedXray(args, newCfg)
+				switchActiveOutbound(body.Name, args)
 			}
 			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+
+	mux.HandleFunc("/group/", cors(func(w http.ResponseWriter, r *http.Request) {
+		rawPath := strings.TrimPrefix(r.URL.Path, "/group/")
+		decoded, err := url.PathUnescape(rawPath)
+		if err != nil {
+			decoded = rawPath
+		}
+		if strings.HasSuffix(decoded, "/delay") {
+			w.Header().Set("Content-Type", "application/json")
+			cfgMu.RLock()
+			obs := append([]OutboundInfo(nil), outboundList...)
+			cfgMu.RUnlock()
+			bestTag := ""
+			bestMs := 999999
+			resMap := map[string]int{}
+			for _, o := range obs {
+				d := measureOutboundDelay(o.Tag)
+				if d > 0 {
+					resMap[o.Tag] = d
+					if d < bestMs {
+						bestMs = d
+						bestTag = o.Tag
+					}
+				}
+			}
+			if bestTag != "" {
+				switchActiveOutbound(bestTag, args)
+			}
+			_ = json.NewEncoder(w).Encode(resMap)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
