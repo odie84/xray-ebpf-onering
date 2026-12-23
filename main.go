@@ -40,6 +40,7 @@ type YacdConnMeta struct {
 	DestinationPort string `json:"destinationPort"`
 	Host            string `json:"host"`
 	DNSMode         string `json:"dnsMode"`
+	Process         string `json:"process"`
 	ProcessPath     string `json:"processPath"`
 }
 
