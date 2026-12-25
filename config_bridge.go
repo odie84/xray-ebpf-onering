@@ -140,6 +140,20 @@ func resolveGroupTarget(choice string, proxyTarget string, firstProxy string) st
 	}
 }
 
+func injectMark666(m map[string]any) {
+	stream, _ := m["streamSettings"].(map[string]any)
+	if stream == nil {
+		stream = map[string]any{}
+		m["streamSettings"] = stream
+	}
+	sockopt, _ := stream["sockopt"].(map[string]any)
+	if sockopt == nil {
+		sockopt = map[string]any{}
+		stream["sockopt"] = sockopt
+	}
+	sockopt["mark"] = 666
+}
+
 func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundInfo, string, []YacdRule, bool) {
 	rtDir := "/tmp/.xbox-xr-rt"
 	_ = os.MkdirAll(rtDir, 0755)
@@ -171,8 +185,13 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			continue
 		}
 		if proto == "freedom" || proto == "blackhole" || proto == "dns" || tag == "api" || tag == "direct" || tag == "block" || tag == "dns-out" {
+			if tag == "direct" || tag == "dns-out" || proto == "freedom" || proto == "dns" {
+				injectMark666(m)
+			}
 			continue
 		}
+
+		injectMark666(m)
 
 		// Auto-migrate deprecated wsSettings.headers.Host -> wsSettings.host untuk Xray 26.12+
 		if stream, ok := m["streamSettings"].(map[string]any); ok {
@@ -425,6 +444,9 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		rawObs = append(rawObs, map[string]any{
 			"tag":      "dns-out",
 			"protocol": "dns",
+			"streamSettings": map[string]any{
+				"sockopt": map[string]any{"mark": 666},
+			},
 		})
 		doc["outbounds"] = rawObs
 	}
@@ -474,7 +496,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 
 	dnsRule := map[string]any{
 		"type":        "field",
-		"inboundTag":  []string{"tproxy-in", "dns-in"},
+		"inboundTag":  []string{"dns-in"},
 		"port":        53,
 		"outboundTag": "dns-out",
 	}
