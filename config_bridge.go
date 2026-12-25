@@ -576,25 +576,25 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	hasApiIn := false
 	hasTproxyIn := false
 	hasDnsIn := false
-	for _, inb := range inbounds {
+		for _, inb := range inbounds {
 		if m, ok := inb.(map[string]any); ok {
-			if t, _ := m["tag"].(string); t == "api" {
+			t, _ := m["tag"].(string)
+			p, _ := m["port"].(float64)
+			if t == "api" {
 				hasApiIn = true
 			}
-			if p, ok := m["port"].(float64); ok {
-				if int(p) == 9898 {
-					hasTproxyIn = true
-					delete(m, "listen")
-					m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
-				}
-				if int(p) == 1053 {
-					hasDnsIn = true
-					delete(m, "listen")
-					m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
-				}
+			if t == "tproxy-in" || int(p) == 9898 {
+				hasTproxyIn = true
+				delete(m, "listen")
+			}
+			if t == "dns-in" || int(p) == 1053 {
+				hasDnsIn = true
+				delete(m, "listen")
+				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
 			}
 		}
 	}
+
 	if !hasApiIn {
 		inbounds = append(inbounds, map[string]any{
 			"tag":      "api",
