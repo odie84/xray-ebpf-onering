@@ -80,6 +80,7 @@ func extractBin(data []byte, name string) (string, error) {
 	_ = os.MkdirAll(dir, 0755)
 	_ = os.Symlink("/etc/xbox/xray/geosite.dat", filepath.Join(dir, "geosite.dat"))
 	_ = os.Symlink("/etc/xbox/xray/geoip.dat", filepath.Join(dir, "geoip.dat"))
+
 	p := filepath.Join(dir, name)
 	if st, err := os.Stat(p); err == nil && st.Size() == int64(len(data)) {
 		_ = os.Chmod(p, 0755)
@@ -105,6 +106,15 @@ func findConfigPath(args []string) string {
 		}
 	}
 	return ""
+}
+
+func hasTestFlag(args []string) bool {
+	for _, a := range args {
+		if a == "-test" || a == "--test" || a == "test" {
+			return true
+		}
+	}
+	return false
 }
 
 func pipeOutput(r io.Reader) {
@@ -195,6 +205,7 @@ func startManagedXray(baseArgs []string, cfgFile string) error {
 		args = append(args, baseArgs[i])
 	}
 	cmd := exec.Command(xrayBinPath, args...)
+	cmd.Env = append(os.Environ(), "XRAY_LOCATION_ASSET=/etc/xbox/xray")
 	stdout, _ := cmd.StdoutPipe()
 	stderr, _ := cmd.StderrPipe()
 	if err := cmd.Start(); err != nil {
@@ -230,7 +241,7 @@ func main() {
 	args := os.Args[1:]
 	origCfgPath = findConfigPath(args)
 
-	if origCfgPath != "" {
+	if origCfgPath != "" && !hasTestFlag(args) {
 		cfgMu.Lock()
 		runCfgPath, outboundList, selectedTag, yacdRules = buildRuntimeConfig(origCfgPath, "")
 		cfgMu.Unlock()
@@ -281,6 +292,7 @@ func main() {
 	}
 
 	cmd := exec.Command(xrayBinPath, args...)
+	cmd.Env = append(os.Environ(), "XRAY_LOCATION_ASSET=/etc/xbox/xray")
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
