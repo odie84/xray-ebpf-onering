@@ -165,6 +165,7 @@ func reloadRuntimeAndRestart(newTag string, args []string) {
 	hasGamesRule = hasGm
 	cfgMu.Unlock()
 	_ = startManagedXray(args, newCfg)
+	syncBypassPids()
 }
 
 func testAllAndPickBest(args []string) map[string]int {
