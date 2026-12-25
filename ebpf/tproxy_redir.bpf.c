@@ -120,6 +120,8 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
             __builtin_memset(&tuple, 0, sizeof(tuple));
             tuple.ipv6.saddr[2] = bpf_htonl(0x0000ffff);
             tuple.ipv6.saddr[3] = iph->saddr;
+            tuple.ipv6.daddr[2] = bpf_htonl(0x0000ffff);
+            tuple.ipv6.daddr[3] = iph->daddr;
             tuple.ipv6.sport = tcph->source;
             tuple.ipv6.dport = bpf_htons(target_port);
             sk = bpf_skc_lookup_tcp(skb, &tuple, sizeof(tuple.ipv6), BPF_F_CURRENT_NETNS, 0);
@@ -153,6 +155,8 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
             __builtin_memset(&tuple, 0, sizeof(tuple));
             tuple.ipv6.saddr[2] = bpf_htonl(0x0000ffff);
             tuple.ipv6.saddr[3] = iph->saddr;
+            tuple.ipv6.daddr[2] = bpf_htonl(0x0000ffff);
+            tuple.ipv6.daddr[3] = iph->daddr;
             tuple.ipv6.sport = udph->source;
             tuple.ipv6.dport = bpf_htons(target_port);
             sk = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv6), BPF_F_CURRENT_NETNS, 0);
