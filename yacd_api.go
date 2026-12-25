@@ -23,8 +23,11 @@ var (
 
 	groupMu    sync.RWMutex
 	urlTestNow = ""
-	proxyNow   = "URL-Test"
-	globalNow  = "PROXY"
+	proxyNow   = "AUTO"
+	regionNow  = ""
+	googleNow  = ""
+	gamesNow   = "DIRECT"
+	globalNow  = "Proxy"
 )
 
 func tailLogFile(path string) {
@@ -131,12 +134,10 @@ func measureOutboundDelay(tag string) int {
 	return ms
 }
 
-func switchActiveOutbound(newTag string, args []string) {
-	newTag = strings.TrimSpace(newTag)
-	if newTag == "" || newTag == "DIRECT" || newTag == "REJECT" {
-		return
+func reloadRuntimeAndRestart(newTag string, args []string) {
+	if newTag != "" && newTag != "DIRECT" && newTag != "REJECT" && newTag != "AUTO" && newTag != "Proxy" && newTag != "PROXY" {
+		_ = os.WriteFile(filepath.Join("/tmp/.xbox-xr-rt", "selected_proxy.txt"), []byte(newTag), 0644)
 	}
-	_ = os.WriteFile(filepath.Join("/tmp/.xbox-xr-rt", "selected_proxy.txt"), []byte(newTag), 0644)
 	cfgMu.Lock()
 	newCfg, obs, sel, rules := buildRuntimeConfig(origCfgPath, newTag)
 	runCfgPath = newCfg
@@ -169,12 +170,10 @@ func testAllAndPickBest(args []string) map[string]int {
 		groupMu.Lock()
 		urlTestNow = bestTag
 		pChoice := proxyNow
-		gChoice := globalNow
 		groupMu.Unlock()
 
-		// Aktifkan node ping terkecil jika PROXY masih memilih URL-Test atau GLOBAL memilih PROXY/URL-Test
-		if pChoice == "URL-Test" || gChoice == "URL-Test" || (gChoice == "PROXY" && pChoice == "URL-Test") {
-			switchActiveOutbound(bestTag, args)
+		if pChoice == "AUTO" || pChoice == "URL-Test" {
+			reloadRuntimeAndRestart(bestTag, args)
 		}
 	}
 	return resMap
@@ -286,46 +285,114 @@ func startYacdBridge(args []string) {
 			names = []string{}
 		}
 
-		groupMu.RLock()
+		groupMu.Lock()
+		if urlTestNow == "" {
+			urlTestNow = sel
+		}
+		if len(names) > 1 {
+			if regionNow == "" {
+				regionNow = names[len(names)-1]
+			}
+			if googleNow == "" {
+				googleNow = names[1]
+			}
+		}
 		uNow := urlTestNow
 		pNow := proxyNow
-		gNow := globalNow
-		groupMu.RUnlock()
+		rNow := regionNow
+		gNow := googleNow
+		gmNow := gamesNow
+		glNow := globalNow
+		groupMu.Unlock()
 
-		if uNow == "" {
-			uNow = sel
-		}
-		if pNow == "" {
-			pNow = "URL-Test"
-		}
-		if gNow == "" {
-			gNow = "PROXY"
-		}
-
-		proxies["URL-Test"] = map[string]any{
-			"name":    "URL-Test",
+		proxies["AUTO"] = map[string]any{
+			"name":    "AUTO",
 			"type":    "URLTest",
 			"now":     uNow,
 			"all":     names,
 			"udp":     true,
 			"history": []any{},
 		}
-		proxies["PROXY"] = map[string]any{
-			"name":    "PROXY",
-			"type":    "Selector",
-			"now":     pNow,
-			"all":     append([]string{"URL-Test"}, names...),
-			"udp":     true,
-			"history": []any{},
+
+		if len(names) > 1 {
+			mainAll := append([]string{"AUTO"}, names...)
+			mainAll = append(mainAll, "DIRECT")
+
+			regionAll := []string{names[len(names)-1], "Proxy"}
+			regionAll = append(regionAll, names[:len(names)-1]...)
+			regionAll = append(regionAll, "DIRECT")
+
+			googleAll := []string{names[1], "Proxy"}
+			for i, n := range names {
+				if i != 1 {
+					googleAll = append(googleAll, n)
+				}
+			}
+			googleAll = append(googleAll, "DIRECT")
+
+			gamesAll := append([]string{"DIRECT", "Proxy"}, names...)
+
+			proxies["Proxy"] = map[string]any{
+				"name":    "Proxy",
+				"type":    "Selector",
+				"now":     pNow,
+				"all":     mainAll,
+				"udp":     true,
+				"history": []any{},
+			}
+			proxies["Region"] = map[string]any{
+				"name":    "Region",
+				"type":    "Selector",
+				"now":     rNow,
+				"all":     regionAll,
+				"udp":     true,
+				"history": []any{},
+			}
+			proxies["Google"] = map[string]any{
+				"name":    "Google",
+				"type":    "Selector",
+				"now":     gNow,
+				"all":     googleAll,
+				"udp":     true,
+				"history": []any{},
+			}
+			proxies["Games"] = map[string]any{
+				"name":    "Games",
+				"type":    "Selector",
+				"now":     gmNow,
+				"all":     gamesAll,
+				"udp":     true,
+				"history": []any{},
+			}
+			proxies["GLOBAL"] = map[string]any{
+				"name":    "GLOBAL",
+				"type":    "Selector",
+				"now":     glNow,
+				"all":     append([]string{"Proxy", "Region", "Google", "Games", "AUTO", "DIRECT"}, names...),
+				"udp":     true,
+				"history": []any{},
+			}
+		} else {
+			singleAll := append([]string{"AUTO"}, names...)
+			singleAll = append(singleAll, "DIRECT")
+			proxies["PROXY"] = map[string]any{
+				"name":    "PROXY",
+				"type":    "Selector",
+				"now":     pNow,
+				"all":     singleAll,
+				"udp":     true,
+				"history": []any{},
+			}
+			proxies["GLOBAL"] = map[string]any{
+				"name":    "GLOBAL",
+				"type":    "Selector",
+				"now":     "PROXY",
+				"all":     append([]string{"PROXY", "AUTO", "DIRECT"}, names...),
+				"udp":     true,
+				"history": []any{},
+			}
 		}
-		proxies["GLOBAL"] = map[string]any{
-			"name":    "GLOBAL",
-			"type":    "Selector",
-			"now":     gNow,
-			"all":     append([]string{"PROXY", "URL-Test", "DIRECT"}, names...),
-			"udp":     true,
-			"history": []any{},
-		}
+
 		_ = json.NewEncoder(w).Encode(map[string]any{"proxies": proxies})
 	}))
 
@@ -339,7 +406,7 @@ func startYacdBridge(args []string) {
 		if strings.HasSuffix(decoded, "/delay") {
 			nodeName := strings.TrimSuffix(decoded, "/delay")
 			w.Header().Set("Content-Type", "application/json")
-			if nodeName == "GLOBAL" || nodeName == "PROXY" || nodeName == "URL-Test" {
+			if nodeName == "GLOBAL" || nodeName == "PROXY" || nodeName == "Proxy" || nodeName == "Region" || nodeName == "Google" || nodeName == "Games" || nodeName == "AUTO" || nodeName == "URL-Test" {
 				resMap := testAllAndPickBest(args)
 				_ = json.NewEncoder(w).Encode(resMap)
 				return
@@ -361,33 +428,31 @@ func startYacdBridge(args []string) {
 			if json.NewDecoder(r.Body).Decode(&body) == nil && body.Name != "" {
 				choice := body.Name
 				groupMu.Lock()
-				if decoded == "PROXY" {
+				switch decoded {
+				case "Proxy", "PROXY":
 					proxyNow = choice
-				} else if decoded == "GLOBAL" {
+				case "Region":
+					regionNow = choice
+				case "Google":
+					googleNow = choice
+				case "Games":
+					gamesNow = choice
+				case "GLOBAL":
 					globalNow = choice
 				}
 				uBest := urlTestNow
-				pCurr := proxyNow
 				groupMu.Unlock()
 
-				if choice == "URL-Test" {
+				if (decoded == "Proxy" || decoded == "PROXY") && choice == "AUTO" {
 					if uBest != "" {
-						switchActiveOutbound(uBest, args)
+						reloadRuntimeAndRestart(uBest, args)
 					} else {
 						testAllAndPickBest(args)
 					}
-				} else if choice == "PROXY" {
-					if pCurr == "URL-Test" {
-						if uBest != "" {
-							switchActiveOutbound(uBest, args)
-						} else {
-							testAllAndPickBest(args)
-						}
-					} else if pCurr != "" && pCurr != "DIRECT" && pCurr != "REJECT" {
-						switchActiveOutbound(pCurr, args)
-					}
-				} else if choice != "DIRECT" && choice != "REJECT" {
-					switchActiveOutbound(choice, args)
+				} else if decoded == "Proxy" || decoded == "PROXY" {
+					reloadRuntimeAndRestart(choice, args)
+				} else {
+					reloadRuntimeAndRestart("", args)
 				}
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -421,7 +486,7 @@ func startYacdBridge(args []string) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"rules": rl})
 	}))
-	
+
 	mux.HandleFunc("/connections", cors(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
 			connMu.Lock()
@@ -437,7 +502,7 @@ func startYacdBridge(args []string) {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(buildConnectionsPayload())
 	}))
-	
+
 	mux.HandleFunc("/traffic", cors(func(w http.ResponseWriter, r *http.Request) {
 		if isWebSocketUpgrade(r) {
 			serveTrafficWS(w, r)
@@ -447,7 +512,7 @@ func startYacdBridge(args []string) {
 		up, down := getInstantSpeed()
 		_ = json.NewEncoder(w).Encode(map[string]any{"up": up, "down": down})
 	}))
-	
+
 	mux.HandleFunc("/memory", cors(func(w http.ResponseWriter, r *http.Request) {
 		if isWebSocketUpgrade(r) {
 			serveMemoryWS(w, r)
