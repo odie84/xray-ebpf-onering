@@ -2,18 +2,26 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"time"
+
+	routerCmd "github.com"
+	"github.com"
+	"github.com"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 var (
@@ -152,10 +160,37 @@ func measureOutboundDelay(tag string) int {
 	return ms
 }
 
-func reloadRuntimeAndRestart(newTag string, args []string) {
-	if newTag != "" && newTag != "DIRECT" && newTag != "REJECT" && newTag != "AUTO" && newTag != "Proxy" && newTag != "PROXY" {
-		_ = os.WriteFile(filepath.Join("/tmp/.xbox-xr-rt", "selected_proxy.txt"), []byte(newTag), 0644)
+func hotReloadRoutingLive(cfgPath string) bool {
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		return false
 	}
+	var xc conf.Config
+	if err := json.Unmarshal(raw, &xc); err != nil || xc.RouterConfig == nil {
+		return false
+	}
+	pbRouter, err := xc.RouterConfig.Build()
+	if err != nil {
+		return false
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	conn, err := grpc.DialContext(ctx, "127.0.0.1:10085", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithBlock())
+	if err != nil {
+		return false
+	}
+	defer conn.Close()
+
+	client := routerCmd.NewRoutingServiceClient(conn)
+	_, err = client.AddRule(ctx, &routerCmd.AddRuleRequest{
+		Config:       serial.ToTypedMessage(pbRouter),
+		ShouldAppend: false,
+	})
+	return err == nil
+}
+
+func reloadRuntimeAndRestart(newTag string, args []string) {
 	cfgMu.Lock()
 	newCfg, obs, sel, rules, hasGm := buildRuntimeConfig(origCfgPath, newTag)
 	runCfgPath = newCfg
@@ -164,6 +199,11 @@ func reloadRuntimeAndRestart(newTag string, args []string) {
 	yacdRules = rules
 	hasGamesRule = hasGm
 	cfgMu.Unlock()
+
+	if hotReloadRoutingLive(newCfg) {
+		return
+	}
+
 	_ = startManagedXray(args, newCfg)
 	syncBypassPids()
 }
