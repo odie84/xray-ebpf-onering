@@ -1,12 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
-	"net"
+	"syscall"
+	"time"
 )
 
 func detectWanDNS() string {
@@ -30,6 +33,34 @@ func detectWanDNS() string {
 		}
 	}
 	return "1.1.1.1"
+}
+
+func resolveViaWanDNS(domain, wanDNS string) string {
+	r := &net.Resolver{
+		PreferGo: true,
+		Dial: func(ctx context.Context, network, address string) (net.Conn, error) {
+			d := net.Dialer{
+				Timeout: 2 * time.Second,
+				Control: func(network, address string, c syscall.RawConn) error {
+					var sockErr error
+					if err := c.Control(func(fd uintptr) {
+						sockErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, 666)
+					}); err != nil {
+						return err
+					}
+					return sockErr
+				},
+			}
+			return d.DialContext(ctx, "udp", net.JoinHostPort(wanDNS, "53"))
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	ips, err := r.LookupIP(ctx, "ip4", domain)
+	if err != nil || len(ips) == 0 {
+		return ""
+	}
+	return ips[0].String()
 }
 
 func parseAccessLine(line string) {
@@ -197,8 +228,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	wanDNS := detectWanDNS()
 	var obsList []OutboundInfo
 	var proxyTags []string
+	domainSet := map[string]bool{}
 	var firstProxy string
-	var outboundDomains []string
 
 	rawObs, _ := doc["outbounds"].([]any)
 	for _, item := range rawObs {
@@ -282,7 +313,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 
 		if addr != "" && net.ParseIP(addr) == nil {
-			outboundDomains = append(outboundDomains, addr)
+			domainSet[addr] = true
 		}
 
 		obsList = append(obsList, OutboundInfo{
@@ -297,20 +328,42 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 	}
 
-	// Ganti 223.5.5.5 dengan DNS WAN lokal router (/tmp/resolv.conf.d/resolv.conf.auto) agar tidak diblokir operator
-	if dnsCfg, ok := doc["dns"].(map[string]any); ok {
-		if srvs, ok := dnsCfg["servers"].([]any); ok {
-			for i, sItem := range srvs {
-				if sm, ok := sItem.(map[string]any); ok {
-					if a, _ := sm["address"].(string); a == "223.5.5.5" {
-						sm["address"] = wanDNS
-						if len(outboundDomains) > 0 {
-							sm["domains"] = outboundDomains
-						}
+	var outboundDomains []string
+	for d := range domainSet {
+		outboundDomains = append(outboundDomains, d)
+	}
+
+	// Pre-resolve semua domain server outbound memakai wanDNS (192.168.100.1) dan masukkan ke dns.hosts
+	dnsCfg, _ := doc["dns"].(map[string]any)
+	if dnsCfg == nil {
+		dnsCfg = map[string]any{
+			"tag":           "dns-internal",
+			"queryStrategy": "UseIPv4",
+		}
+		doc["dns"] = dnsCfg
+	}
+	hostsMap, _ := dnsCfg["hosts"].(map[string]any)
+	if hostsMap == nil {
+		hostsMap = map[string]any{}
+		dnsCfg["hosts"] = hostsMap
+	}
+	for _, dom := range outboundDomains {
+		if resolvedIP := resolveViaWanDNS(dom, wanDNS); resolvedIP != "" {
+			hostsMap[dom] = resolvedIP
+		}
+	}
+
+	if srvs, ok := dnsCfg["servers"].([]any); ok {
+		for i, sItem := range srvs {
+			if sm, ok := sItem.(map[string]any); ok {
+				if a, _ := sm["address"].(string); a == "223.5.5.5" {
+					sm["address"] = wanDNS
+					if len(outboundDomains) > 0 {
+						sm["domains"] = outboundDomains
 					}
-				} else if str, ok := sItem.(string); ok && str == "223.5.5.5" {
-					srvs[i] = wanDNS
 				}
+			} else if str, ok := sItem.(string); ok && str == "223.5.5.5" {
+				srvs[i] = wanDNS
 			}
 		}
 	}
@@ -370,7 +423,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		if !ok {
 			continue
 		}
-		// Ganti IP 223.5.5.5 pada rule dns-internal menjadi wanDNS
 		if ips, ok := rm["ip"].([]any); ok {
 			for i, ip := range ips {
 				if fmt.Sprint(ip) == "223.5.5.5" {
@@ -543,6 +595,24 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		logCfg["loglevel"] = "warning"
 	}
 
+	wanDnsRule := map[string]any{
+		"type":        "field",
+		"inboundTag":  []string{"dns-internal"},
+		"ip":          []string{wanDNS},
+		"outboundTag": "direct",
+	}
+	dnsRule := map[string]any{
+		"type":        "field",
+		"inboundTag":  []string{"dns-in"},
+		"port":        53,
+		"outboundTag": "dns-out",
+	}
+	apiRule := map[string]any{
+		"type":        "field",
+		"inboundTag":  []string{"api"},
+		"outboundTag": "api",
+	}
+
 	hasApiRule := false
 	for _, rItem := range rules {
 		if rm, ok := rItem.(map[string]any); ok {
@@ -551,23 +621,10 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			}
 		}
 	}
-
-	dnsRule := map[string]any{
-		"type":        "field",
-		"inboundTag":  []string{"dns-in"},
-		"port":        53,
-		"outboundTag": "dns-out",
-	}
-
 	if !hasApiRule {
-		apiRule := map[string]any{
-			"type":        "field",
-			"inboundTag":  []string{"api"},
-			"outboundTag": "api",
-		}
-		rules = append([]any{apiRule, dnsRule}, rules...)
+		rules = append([]any{apiRule, wanDnsRule, dnsRule}, rules...)
 	} else {
-		rules = append([]any{dnsRule}, rules...)
+		rules = append([]any{wanDnsRule, dnsRule}, rules...)
 	}
 	routing["rules"] = rules
 
