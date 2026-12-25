@@ -243,7 +243,7 @@ func main() {
 
 	if origCfgPath != "" && !hasTestFlag(args) {
 		cfgMu.Lock()
-		runCfgPath, outboundList, selectedTag, yacdRules = buildRuntimeConfig(origCfgPath, "")
+		runCfgPath, outboundList, selectedTag, yacdRules, hasGamesRule = buildRuntimeConfig(origCfgPath, "")
 		cfgMu.Unlock()
 		startYacdBridge(args)
 
