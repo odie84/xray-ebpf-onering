@@ -135,12 +135,16 @@ func parseAccessLine(line string) {
 
 	ruleName := "Match"
 	chainTag := ""
-	if idx := strings.Index(line, "["); idx >= 0 {
+	if idx := strings.LastIndex(line, "["); idx >= 0 {
 		if end := strings.Index(line[idx:], "]"); end > 0 {
 			bracket := line[idx+1 : idx+end]
 			if arrow := strings.Index(bracket, "->"); arrow >= 0 {
-				ruleName = strings.TrimSpace(bracket[:arrow])
-				chainTag = strings.TrimSpace(bracket[arrow+2:])
+				inTag := strings.TrimSpace(bracket[:arrow])
+				outTag := strings.TrimSpace(bracket[arrow+2:])
+				if inTag != "" {
+					ruleName = inTag
+				}
+				chainTag = outTag
 			} else {
 				chainTag = strings.TrimSpace(bracket)
 			}
@@ -174,7 +178,7 @@ func parseAccessLine(line string) {
 		},
 		Upload:      0,
 		Download:    0,
-		Start:       strings.ReplaceAll(parts[0], "/", "-") + "T" + parts[1] + "Z",
+		Start:       time.Now().Format(time.RFC3339),
 		Chains:      chains,
 		Rule:        ruleName,
 		RulePayload: "",
@@ -184,39 +188,6 @@ func parseAccessLine(line string) {
 		recentConn = recentConn[len(recentConn)-60:]
 	}
 	connMu.Unlock()
-}
-
-func splitHostPortSafe(hp string) (string, string) {
-	if idx := strings.LastIndex(hp, ":"); idx >= 0 {
-		return hp[:idx], hp[idx+1:]
-	}
-	return hp, ""
-}
-
-func classifyRuleGroup(rm map[string]any) string {
-	if doms, ok := rm["domain"].([]any); ok {
-		for _, d := range doms {
-			ds := strings.ToLower(fmt.Sprint(d))
-			if strings.Contains(ds, "category-games") {
-				return "Games"
-			}
-			if strings.Contains(ds, "google") || strings.Contains(ds, "youtube") || strings.Contains(ds, "openai") || strings.Contains(ds, "gstatic") {
-				return "Google"
-			}
-			if strings.HasSuffix(ds, ":id") || strings.HasSuffix(ds, ".id") {
-				return "Region"
-			}
-		}
-	}
-	if ips, ok := rm["ip"].([]any); ok {
-		for _, ip := range ips {
-			is := strings.ToLower(fmt.Sprint(ip))
-			if is == "geoip:id" {
-				return "Region"
-			}
-		}
-	}
-	return "Proxy"
 }
 
 func resolveGroupTarget(choice string, proxyTarget string, firstProxy string) string {
