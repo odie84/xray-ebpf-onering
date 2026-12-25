@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -104,6 +105,22 @@ func getDelayHistory(tag string) []map[string]any {
 	return []map[string]any{}
 }
 
+func dialBypassed(network, addr string, timeout time.Duration) (net.Conn, error) {
+	d := net.Dialer{
+		Timeout: timeout,
+		Control: func(network, address string, c syscall.RawConn) error {
+			var sockErr error
+			if err := c.Control(func(fd uintptr) {
+				sockErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, 666)
+			}); err != nil {
+				return err
+			}
+			return sockErr
+		},
+	}
+	return d.Dial(network, addr)
+}
+
 func measureOutboundDelay(tag string) int {
 	cfgMu.RLock()
 	var targetAddr string
@@ -121,7 +138,7 @@ func measureOutboundDelay(tag string) int {
 		return 0
 	}
 	start := time.Now()
-	conn, err := net.DialTimeout("tcp", net.JoinHostPort(targetAddr, strconv.Itoa(targetPort)), 3*time.Second)
+	conn, err := dialBypassed("tcp", net.JoinHostPort(targetAddr, strconv.Itoa(targetPort)), 3*time.Second)
 	if err != nil {
 		recordDelay(tag, 0)
 		return 0
@@ -155,19 +172,30 @@ func testAllAndPickBest(args []string) map[string]int {
 	obs := append([]OutboundInfo(nil), outboundList...)
 	cfgMu.RUnlock()
 
+	var wg sync.WaitGroup
+	var mu sync.Mutex
 	bestTag := ""
 	bestMs := 999999
 	resMap := map[string]int{}
+
 	for _, o := range obs {
-		d := measureOutboundDelay(o.Tag)
-		if d > 0 {
-			resMap[o.Tag] = d
-			if d < bestMs {
-				bestMs = d
-				bestTag = o.Tag
+		wg.Add(1)
+		go func(tag string) {
+			defer wg.Done()
+			d := measureOutboundDelay(tag)
+			if d > 0 {
+				mu.Lock()
+				resMap[tag] = d
+				if d < bestMs {
+					bestMs = d
+					bestTag = tag
+				}
+				mu.Unlock()
 			}
-		}
+		}(o.Tag)
 	}
+	wg.Wait()
+
 	if bestTag != "" {
 		groupMu.Lock()
 		urlTestNow = bestTag
