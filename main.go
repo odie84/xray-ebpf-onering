@@ -78,6 +78,8 @@ var (
 func extractBin(data []byte, name string) (string, error) {
 	dir := "/tmp/.xbox-xr-rt"
 	_ = os.MkdirAll(dir, 0755)
+	_ = os.Symlink("/etc/xbox/xray/geosite.dat", filepath.Join(dir, "geosite.dat"))
+	_ = os.Symlink("/etc/xbox/xray/geoip.dat", filepath.Join(dir, "geoip.dat"))
 	p := filepath.Join(dir, name)
 	if st, err := os.Stat(p); err == nil && st.Size() == int64(len(data)) {
 		_ = os.Chmod(p, 0755)
