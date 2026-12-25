@@ -109,7 +109,7 @@ func splitHostPortSafe(hp string) (string, string) {
 }
 
 func parseAccessLine(line string) {
-	if strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") {
+	if strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") || strings.Contains(line, "from DNS ") {
 		return
 	}
 	parts := strings.Fields(line)
@@ -406,6 +406,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		hostsMap = map[string]any{}
 		dnsCfg["hosts"] = hostsMap
 	}
+	hostsMap["cloudflare-dns.com"] = []string{"1.1.1.1", "1.0.0.1"}
 	for _, dom := range outboundDomains {
 		if resolvedIP := resolveViaWanDNS(dom, wanDNS); resolvedIP != "" {
 			hostsMap[dom] = resolvedIP
@@ -421,8 +422,12 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 						sm["domains"] = outboundDomains
 					}
 				}
-			} else if str, ok := sItem.(string); ok && str == "223.5.5.5" {
-				srvs[i] = wanDNS
+			} else if str, ok := sItem.(string); ok {
+				if str == "223.5.5.5" {
+					srvs[i] = wanDNS
+				} else if str == "1.1.1.1" || str == "8.8.8.8" {
+					srvs[i] = "https://1.1.1"
+				}
 			}
 		}
 	}
@@ -567,10 +572,12 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				if int(p) == 9898 {
 					hasTproxyIn = true
 					m["listen"] = "127.0.0.1"
+					m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
 				}
 				if int(p) == 1053 {
 					hasDnsIn = true
 					m["listen"] = "127.0.0.1"
+					m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
 				}
 			}
 		}
@@ -586,20 +593,23 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	if !hasTproxyIn {
 		inbounds = append(inbounds, map[string]any{
-			"tag":      "tproxy-in",
-			"port":     9898,
-			"protocol": "dokodemo-door",
-			"settings": map[string]any{"network": "tcp,udp", "followRedirect": true},
-			"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
+			"tag":            "tproxy-in",
+			"listen":         "127.0.0.1",
+			"port":           9898,
+			"protocol":       "dokodemo-door",
+			"settings":       map[string]any{"network": "tcp,udp", "followRedirect": true},
+			"sniffing":       map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
 			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
 		})
 	}
 	if !hasDnsIn {
 		inbounds = append(inbounds, map[string]any{
-			"tag":      "dns-in",
-			"port":     1053,
-			"protocol": "dokodemo-door",
-			"settings": map[string]any{"address": wanDNS, "port": 53, "network": "tcp,udp"},
+			"tag":            "dns-in",
+			"listen":         "127.0.0.1",
+			"port":           1053,
+			"protocol":       "dokodemo-door",
+			"settings":       map[string]any{"address": wanDNS, "port": 53, "network": "tcp,udp"},
+			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
 		})
 	}
 	doc["inbounds"] = inbounds
