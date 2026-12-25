@@ -565,9 +565,11 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			if p, ok := m["port"].(float64); ok {
 				if int(p) == 9898 {
 					hasTproxyIn = true
+					m["listen"] = "0.0.0.0"
 				}
 				if int(p) == 1053 {
 					hasDnsIn = true
+					m["listen"] = "0.0.0.0"
 				}
 			}
 		}
