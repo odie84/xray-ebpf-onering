@@ -106,15 +106,19 @@ jobs:
           cd ..
           rm -rf xr-src or-kit
 
-      - name: Build single-binary xray-xhttp-ebpf-onering (linux/arm64)
+            - name: Build single-binary xray-xhttp-ebpf-onering (linux/arm64)
         run: |
-          python3 -c 'p="ebpf_loader.go"; s=open(p).read(); s=s.replace("\"https://github.com\"\n\t\"https://github.com\"\n\t\"https://github.com\"", "\"github" + ".com/cilium/ebpf\"\n\t\"github" + ".com/cilium/ebpf/link\"\n\t\"github" + ".com/cilium/ebpf/rlimit\""); open(p,"w").write(s)'
+          python3 -c '
+          p = "ebpf_loader.go"
+          s = open(p).read()
+          s = s.replace("\"github.com\"\n\t\"github.com\"\n\t\"github.com\"", "\"github.com\"\n\t\"github.com\"\n\t\"github.com\"")
+          open(p, "w").write(s)
+          '
           rm -rf go.mod go.sum
           go mod init xray-xhttp-ebpf-onering
           go mod tidy
           CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -trimpath -ldflags="-s -w" -o xray-ebpf-onering-linux-arm64 .
           ls -lh xray-ebpf-onering-linux-arm64
-
 
       - name: Publish to GitHub Releases
         uses: softprops/action-gh-release@v2
