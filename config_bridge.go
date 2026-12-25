@@ -223,19 +223,41 @@ func classifyRuleGroup(rm map[string]any) string {
 	return "Proxy"
 }
 
-func resolveGroupTarget(choice string, proxyTarget string, firstProxy string) string {
-	switch choice {
-	case "", "AUTO", "URL-Test", "Proxy", "PROXY":
-		if proxyTarget != "" {
-			return proxyTarget
+func applyGroupTarget(rm map[string]any, choice string, proxyChoice string, hasBalancer bool, firstProxy string) string {
+	effective := choice
+	if effective == "" || effective == "Proxy" || effective == "PROXY" {
+		effective = proxyChoice
+	}
+	if effective == "" {
+		if hasBalancer {
+			effective = "AUTO"
+		} else {
+			effective = firstProxy
 		}
+	}
+
+	switch effective {
+	case "AUTO", "URL-Test", "proxy-balancer":
+		if hasBalancer {
+			delete(rm, "outboundTag")
+			rm["balancerTag"] = "balancer-auto"
+			return "AUTO"
+		}
+		delete(rm, "balancerTag")
+		rm["outboundTag"] = firstProxy
 		return firstProxy
 	case "DIRECT":
+		delete(rm, "balancerTag")
+		rm["outboundTag"] = "direct"
 		return "direct"
 	case "REJECT":
+		delete(rm, "balancerTag")
+		rm["outboundTag"] = "block"
 		return "block"
 	default:
-		return choice
+		delete(rm, "balancerTag")
+		rm["outboundTag"] = effective
+		return effective
 	}
 }
 
@@ -413,6 +435,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 	}
 
+	dohURL := "https://1.1.1" + "/dns-query"
 	if srvs, ok := dnsCfg["servers"].([]any); ok {
 		for i, sItem := range srvs {
 			if sm, ok := sItem.(map[string]any); ok {
@@ -425,8 +448,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			} else if str, ok := sItem.(string); ok {
 				if str == "223.5.5.5" {
 					srvs[i] = wanDNS
-				} else if str == "1.1.1.1" || str == "8.8.8.8" {
-					srvs[i] = "https://1.1.1"
+				} else if str == "1.1.1.1" || str == "8.8.8.8" || strings.HasPrefix(str, "https://1.1.1") {
+					srvs[i] = dohURL
 				}
 			}
 		}
@@ -439,58 +462,65 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	routing["domainStrategy"] = "AsIs"
 
+	hasBalancer := len(proxyTags) > 0
+	if hasBalancer {
+		doc["observatory"] = map[string]any{
+			"subjectSelector":   proxyTags,
+			"probeURL":          "https://gstatic.com",
+			"probeInterval":     "30s",
+			"enableConcurrency": true,
+		}
+		routing["balancers"] = []any{
+			map[string]any{
+				"tag":      "balancer-auto",
+				"selector": proxyTags,
+				"strategy": map[string]any{
+					"type": "leastPing",
+				},
+			},
+		}
+	}
+
 	validTagSet := map[string]bool{}
 	for _, t := range proxyTags {
 		validTagSet[t] = true
 	}
-	sel := forcedTag
-	if sel == "" || sel == "proxy-balancer" || sel == "AUTO" || sel == "URL-Test" {
-		if b, err := os.ReadFile(filepath.Join(rtDir, "selected_proxy.txt")); err == nil {
-			s := strings.TrimSpace(string(b))
-			if s != "" && s != "proxy-balancer" && s != "AUTO" && s != "URL-Test" {
-				sel = s
-			}
-		}
-	}
-	if sel == "" || sel == "proxy-balancer" || sel == "AUTO" || sel == "URL-Test" {
-		sel = firstProxy
-	}
 
 	groupMu.Lock()
-	if regionNow != "" && regionNow != "DIRECT" && regionNow != "REJECT" && regionNow != "AUTO" && !validTagSet[regionNow] {
+	if forcedTag != "" {
+		proxyNow = forcedTag
+	}
+	if proxyNow != "" && proxyNow != "DIRECT" && proxyNow != "REJECT" && proxyNow != "AUTO" && !validTagSet[proxyNow] {
+		proxyNow = ""
+	}
+	if regionNow != "" && regionNow != "DIRECT" && regionNow != "REJECT" && regionNow != "AUTO" && regionNow != "Proxy" && !validTagSet[regionNow] {
 		regionNow = ""
 	}
-	if googleNow != "" && googleNow != "DIRECT" && googleNow != "REJECT" && googleNow != "AUTO" && !validTagSet[googleNow] {
+	if googleNow != "" && googleNow != "DIRECT" && googleNow != "REJECT" && googleNow != "AUTO" && googleNow != "Proxy" && !validTagSet[googleNow] {
 		googleNow = ""
 	}
-	if gamesNow != "" && gamesNow != "DIRECT" && gamesNow != "REJECT" && gamesNow != "AUTO" && !validTagSet[gamesNow] {
+	if gamesNow != "" && gamesNow != "DIRECT" && gamesNow != "REJECT" && gamesNow != "AUTO" && gamesNow != "Proxy" && !validTagSet[gamesNow] {
 		gamesNow = ""
 	}
-	if len(proxyTags) > 1 {
-		if regionNow == "" {
-			regionNow = proxyTags[len(proxyTags)-1]
-		}
-		if googleNow == "" {
-			googleNow = proxyTags[1]
-		}
-	} else if len(proxyTags) == 1 {
-		if regionNow == "" {
-			regionNow = proxyTags[0]
-		}
-		if googleNow == "" {
-			googleNow = proxyTags[0]
-		}
+
+	if proxyNow == "" {
+		proxyNow = "AUTO"
 	}
+	if regionNow == "" {
+		regionNow = "Proxy"
+	}
+	if googleNow == "" {
+		googleNow = "Proxy"
+	}
+	if gamesNow == "" {
+		gamesNow = "direct"
+	}
+
 	pChoice := proxyNow
 	rChoice := regionNow
 	gChoice := googleNow
 	gmChoice := gamesNow
 	groupMu.Unlock()
-
-	proxyResolved := resolveGroupTarget(pChoice, sel, firstProxy)
-	regionResolved := resolveGroupTarget(rChoice, proxyResolved, firstProxy)
-	googleResolved := resolveGroupTarget(gChoice, proxyResolved, firstProxy)
-	gamesResolved := resolveGroupTarget(gmChoice, proxyResolved, "direct")
 
 	rules, _ := routing["rules"].([]any)
 	var parsedRules []YacdRule
@@ -520,21 +550,15 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		cat := classifyRuleGroup(rm)
 		if cat == "Games" {
 			hasGames = true
-			delete(rm, "balancerTag")
-			rm["outboundTag"] = gamesResolved
-			target = gamesResolved
+			target = applyGroupTarget(rm, gmChoice, pChoice, hasBalancer, firstProxy)
 		} else if target != "direct" && target != "block" {
-			delete(rm, "balancerTag")
 			switch cat {
 			case "Region":
-				rm["outboundTag"] = regionResolved
-				target = regionResolved
+				target = applyGroupTarget(rm, rChoice, pChoice, hasBalancer, firstProxy)
 			case "Google":
-				rm["outboundTag"] = googleResolved
-				target = googleResolved
+				target = applyGroupTarget(rm, gChoice, pChoice, hasBalancer, firstProxy)
 			default:
-				rm["outboundTag"] = proxyResolved
-				target = proxyResolved
+				target = applyGroupTarget(rm, pChoice, pChoice, hasBalancer, firstProxy)
 			}
 		}
 
@@ -562,9 +586,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			rType = "Network"
 			payload = netStr
 		}
-		if target == "" {
-			target = proxyResolved
-		}
 		parsedRules = append(parsedRules, YacdRule{
 			Type:    rType,
 			Payload: payload,
@@ -576,7 +597,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	hasApiIn := false
 	hasTproxyIn := false
 	hasDnsIn := false
-		for _, inb := range inbounds {
+	for _, inb := range inbounds {
 		if m, ok := inb.(map[string]any); ok {
 			t, _ := m["tag"].(string)
 			p, _ := m["port"].(float64)
@@ -594,7 +615,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			}
 		}
 	}
-
 	if !hasApiIn {
 		inbounds = append(inbounds, map[string]any{
 			"tag":      "api",
@@ -607,7 +627,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	if !hasTproxyIn {
 		inbounds = append(inbounds, map[string]any{
 			"tag":            "tproxy-in",
-			"listen":         "127.0.0.1",
 			"port":           9898,
 			"protocol":       "dokodemo-door",
 			"settings":       map[string]any{"network": "tcp,udp", "followRedirect": true},
@@ -618,7 +637,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	if !hasDnsIn {
 		inbounds = append(inbounds, map[string]any{
 			"tag":            "dns-in",
-			"listen":         "127.0.0.1",
 			"port":           1053,
 			"protocol":       "dokodemo-door",
 			"settings":       map[string]any{"address": wanDNS, "port": 53, "network": "tcp,udp"},
@@ -649,8 +667,10 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	if _, ok := doc["api"]; !ok {
 		doc["api"] = map[string]any{
 			"tag":      "api",
-			"services": []string{"StatsService"},
+			"services": []string{"StatsService", "RoutingService"},
 		}
+	} else if apiMap, ok := doc["api"].(map[string]any); ok {
+		apiMap["services"] = []string{"StatsService", "RoutingService"}
 	}
 	if _, ok := doc["stats"]; !ok {
 		doc["stats"] = map[string]any{}
@@ -715,8 +735,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 
 	encoded, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return origPath, obsList, sel, parsedRules, hasGames
+		return origPath, obsList, pChoice, parsedRules, hasGames
 	}
 	_ = os.WriteFile(outPath, encoded, 0644)
-	return outPath, obsList, sel, parsedRules, hasGames
+	return outPath, obsList, pChoice, parsedRules, hasGames
 }
