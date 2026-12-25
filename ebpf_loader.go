@@ -7,13 +7,14 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 
-	"https://github.com"
-	"https://github.com"
-	"https://github.com"
+	"github.com"
+	"github.com"
+	"github.com"
 )
 
 //go:embed ebpf/tproxy_redir.bpf.o
@@ -31,6 +32,17 @@ var (
 	bpfColl  *ebpf.Collection
 	bpfLinks []link.Link
 )
+
+func setupEbpfPolicyRouting() {
+	_ = exec.Command("ip", "rule", "del", "fwmark", "0x1000000", "lookup", "2024").Run()
+	_ = exec.Command("ip", "rule", "add", "fwmark", "0x1000000", "lookup", "2024", "pref", "100").Run()
+	_ = exec.Command("ip", "route", "replace", "local", "0.0.0.0/0", "dev", "lo", "table", "2024").Run()
+}
+
+func cleanupEbpfPolicyRouting() {
+	_ = exec.Command("ip", "rule", "del", "fwmark", "0x1000000", "lookup", "2024").Run()
+	_ = exec.Command("ip", "route", "flush", "table", "2024").Run()
+}
 
 func syncBypassPids() {
 	bpfMu.RLock()
@@ -97,6 +109,7 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 	}
 
 	syncBypassPids()
+	setupEbpfPolicyRouting()
 
 	iface, err := net.InterfaceByName(lanIf)
 	if err != nil {
@@ -142,6 +155,7 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 }
 
 func stopNativeEbpf() {
+	cleanupEbpfPolicyRouting()
 	for _, l := range bpfLinks {
 		_ = l.Close()
 	}
