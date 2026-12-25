@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"os/exec"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -20,6 +22,37 @@ var (
 	lastDownRate int64
 	pollerActive bool
 )
+
+func queryXrayTraffic() (uint64, uint64) {
+	bin := "/tmp/.xbox-xr-rt/xray-core"
+	cmd := exec.Command(bin, "api", "statsquery", "--server=127.0.0.1:10085", "-reset=false")
+	out, err := cmd.Output()
+	if err != nil {
+		return 0, 0
+	}
+
+	var upSum, downSum uint64
+	lines := strings.Split(string(out), "\n")
+	var curName string
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "\"name\":") {
+			curName = strings.Trim(strings.TrimPrefix(line, "\"name\":"), " \",")
+		} else if strings.HasPrefix(line, "\"value\":") && curName != "" {
+			valStr := strings.Trim(strings.TrimPrefix(line, "\"value\":"), " \",")
+			val, _ := strconv.ParseUint(valStr, 10, 64)
+			if strings.HasPrefix(curName, "outbound>>>") && !strings.Contains(curName, ">>>api>>>") && !strings.Contains(curName, ">>>dns-out>>>") {
+				if strings.HasSuffix(curName, ">>>uplink") {
+					upSum += val
+				} else if strings.HasSuffix(curName, ">>>downlink") {
+					downSum += val
+				}
+			}
+			curName = ""
+		}
+	}
+	return upSum, downSum
+}
 
 func startStatsPoller() {
 	statsMu.Lock()
