@@ -98,6 +98,45 @@ func splitHostPortSafe(hp string) (string, string) {
 	return hp, ""
 }
 
+func classifyRuleGroup(rm map[string]any) string {
+	if doms, ok := rm["domain"].([]any); ok {
+		for _, d := range doms {
+			ds := strings.ToLower(fmt.Sprint(d))
+			if strings.Contains(ds, "google") || strings.Contains(ds, "youtube") || strings.Contains(ds, "openai") || strings.Contains(ds, "gstatic") {
+				return "Google"
+			}
+			if strings.HasSuffix(ds, ":id") || strings.HasSuffix(ds, ".id") {
+				return "Region"
+			}
+		}
+	}
+	if ips, ok := rm["ip"].([]any); ok {
+		for _, ip := range ips {
+			is := strings.ToLower(fmt.Sprint(ip))
+			if is == "geoip:id" {
+				return "Region"
+			}
+		}
+	}
+	return "Proxy"
+}
+
+func resolveGroupTarget(choice string, proxyTarget string, firstProxy string) string {
+	switch choice {
+	case "", "AUTO", "URL-Test", "Proxy", "PROXY":
+		if proxyTarget != "" {
+			return proxyTarget
+		}
+		return firstProxy
+	case "DIRECT":
+		return "direct"
+	case "REJECT":
+		return "block"
+	default:
+		return choice
+	}
+}
+
 func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundInfo, string, []YacdRule) {
 	rtDir := "/tmp/.xbox-xr-rt"
 	_ = os.MkdirAll(rtDir, 0755)
@@ -128,7 +167,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		if tag == "" || proto == "" {
 			continue
 		}
-		if proto == "freedom" || proto == "blackhole" || proto == "dns" || tag == "api" || tag == "direct" || tag == "block" {
+		if proto == "freedom" || proto == "blackhole" || proto == "dns" || tag == "api" || tag == "direct" || tag == "block" || tag == "dns-out" {
 			continue
 		}
 
@@ -160,7 +199,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 					if p, ok := v0["port"].(float64); ok {
 						port = int(p)
 					}
-					// Auto-migrate VLESS vnext -> flat settings untuk Xray 26.12+
 					if proto == "vless" {
 						flat := map[string]any{
 							"address": addr,
@@ -213,17 +251,42 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	sel := forcedTag
-	if sel == "" || sel == "proxy-balancer" || sel == "URL-Test" {
+	if sel == "" || sel == "proxy-balancer" || sel == "AUTO" || sel == "URL-Test" {
 		if b, err := os.ReadFile(filepath.Join(rtDir, "selected_proxy.txt")); err == nil {
 			s := strings.TrimSpace(string(b))
-			if s != "" && s != "proxy-balancer" && s != "URL-Test" {
+			if s != "" && s != "proxy-balancer" && s != "AUTO" && s != "URL-Test" {
 				sel = s
 			}
 		}
 	}
-	if sel == "" || sel == "proxy-balancer" || sel == "URL-Test" {
+	if sel == "" || sel == "proxy-balancer" || sel == "AUTO" || sel == "URL-Test" {
 		sel = firstProxy
 	}
+
+	groupMu.Lock()
+	if len(proxyTags) > 1 {
+		if regionNow == "" {
+			regionNow = proxyTags[len(proxyTags)-1]
+		}
+		if googleNow == "" {
+			googleNow = proxyTags[1]
+		}
+	} else if len(proxyTags) == 1 {
+		if regionNow == "" {
+			regionNow = proxyTags[0]
+		}
+		if googleNow == "" {
+			googleNow = proxyTags[0]
+		}
+	}
+	pChoice := proxyNow
+	rChoice := regionNow
+	gChoice := googleNow
+	groupMu.Unlock()
+
+	proxyResolved := resolveGroupTarget(pChoice, sel, firstProxy)
+	regionResolved := resolveGroupTarget(rChoice, proxyResolved, firstProxy)
+	googleResolved := resolveGroupTarget(gChoice, proxyResolved, firstProxy)
 
 	rules, _ := routing["rules"].([]any)
 	var parsedRules []YacdRule
@@ -236,14 +299,24 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		if target == "" {
 			target, _ = rm["balancerTag"].(string)
 		}
-		if target == "api" {
+		if target == "api" || target == "dns-out" {
 			continue
 		}
 
-		if sel != "" && target != "direct" && target != "block" && target != "dns-out" {
+		cat := classifyRuleGroup(rm)
+		if target != "direct" && target != "block" {
 			delete(rm, "balancerTag")
-			rm["outboundTag"] = sel
-			target = sel
+			switch cat {
+			case "Region":
+				rm["outboundTag"] = regionResolved
+				target = regionResolved
+			case "Google":
+				rm["outboundTag"] = googleResolved
+				target = googleResolved
+			default:
+				rm["outboundTag"] = proxyResolved
+				target = proxyResolved
+			}
 		}
 
 		rType := "Rule"
@@ -271,7 +344,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			payload = netStr
 		}
 		if target == "" {
-			target = sel
+			target = proxyResolved
 		}
 		parsedRules = append(parsedRules, YacdRule{
 			Type:    rType,
