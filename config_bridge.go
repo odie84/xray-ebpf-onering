@@ -152,6 +152,7 @@ func injectMark666(m map[string]any) {
 		stream["sockopt"] = sockopt
 	}
 	sockopt["mark"] = 666
+	sockopt["domainStrategy"] = "UseIPv4"
 }
 
 func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundInfo, string, []YacdRule, bool) {
