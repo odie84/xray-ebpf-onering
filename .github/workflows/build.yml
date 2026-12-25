@@ -106,7 +106,7 @@ jobs:
           cd ..
           rm -rf xr-src or-kit
 
-            - name: Build single-binary xray-xhttp-ebpf-onering (linux/arm64)
+      - name: Build single-binary xray-xhttp-ebpf-onering (linux/arm64)
         run: |
           python3 -c '
           p = "ebpf_loader.go"
