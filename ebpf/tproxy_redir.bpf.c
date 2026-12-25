@@ -57,7 +57,6 @@ static __always_inline int is_fakeip_ipv4(__u32 ip_be) {
     return (ip & 0xFFFE0000) == 0xC6120000;
 }
 
-// 1. TCX Ingress di br-lan -> Assign TCP & UDP klien LAN langsung ke TProxy Xray (0.0.0.0:9898)
 SEC("tc")
 int tcx_lan_ingress(struct __sk_buff *skb) {
     void *data_end = (void *)(long)skb->data_end;
@@ -117,6 +116,14 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
         tuple.ipv4.dport = bpf_htons(target_port);
 
         struct bpf_sock *sk = bpf_skc_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
+        if (!sk) {
+            __builtin_memset(&tuple, 0, sizeof(tuple));
+            tuple.ipv6.saddr[2] = bpf_htonl(0x0000ffff);
+            tuple.ipv6.saddr[3] = iph->saddr;
+            tuple.ipv6.sport = tcph->source;
+            tuple.ipv6.dport = bpf_htons(target_port);
+            sk = bpf_skc_lookup_tcp(skb, &tuple, sizeof(tuple.ipv6), BPF_F_CURRENT_NETNS, 0);
+        }
         if (sk) {
             if (sk->state != BPF_TCP_LISTEN) {
                 bpf_sk_release(sk);
@@ -142,6 +149,14 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
         tuple.ipv4.dport = bpf_htons(target_port);
 
         struct bpf_sock *sk = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
+        if (!sk) {
+            __builtin_memset(&tuple, 0, sizeof(tuple));
+            tuple.ipv6.saddr[2] = bpf_htonl(0x0000ffff);
+            tuple.ipv6.saddr[3] = iph->saddr;
+            tuple.ipv6.sport = udph->source;
+            tuple.ipv6.dport = bpf_htons(target_port);
+            sk = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv6), BPF_F_CURRENT_NETNS, 0);
+        }
         if (sk) {
             bpf_skb_change_type(skb, PACKET_HOST);
             skb->mark = cfg->tproxy_mark;
@@ -154,7 +169,6 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     return TC_ACT_OK;
 }
 
-// 2. Cgroup connect4 -> Beri SO_MARK 0x1000000 pada TCP keluar dari proses lokal router (kecuali PID Xray)
 SEC("cgroup/connect4")
 int cg_connect4(struct bpf_sock_addr *ctx) {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
@@ -178,7 +192,6 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
     return 1;
 }
 
-// 3. Cgroup sendmsg4 -> Beri SO_MARK 0x1000000 pada UDP keluar dari proses lokal router
 SEC("cgroup/sendmsg4")
 int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
