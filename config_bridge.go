@@ -432,6 +432,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		routing = map[string]any{}
 		doc["routing"] = routing
 	}
+	routing["domainStrategy"] = "AsIs"
 
 	sel := forcedTag
 	if sel == "" || sel == "proxy-balancer" || sel == "AUTO" || sel == "URL-Test" {
