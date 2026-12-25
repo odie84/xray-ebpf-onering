@@ -102,6 +102,9 @@ func classifyRuleGroup(rm map[string]any) string {
 	if doms, ok := rm["domain"].([]any); ok {
 		for _, d := range doms {
 			ds := strings.ToLower(fmt.Sprint(d))
+			if strings.Contains(ds, "category-games") {
+				return "Games"
+			}
 			if strings.Contains(ds, "google") || strings.Contains(ds, "youtube") || strings.Contains(ds, "openai") || strings.Contains(ds, "gstatic") {
 				return "Google"
 			}
@@ -137,19 +140,19 @@ func resolveGroupTarget(choice string, proxyTarget string, firstProxy string) st
 	}
 }
 
-func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundInfo, string, []YacdRule) {
+func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundInfo, string, []YacdRule, bool) {
 	rtDir := "/tmp/.xbox-xr-rt"
 	_ = os.MkdirAll(rtDir, 0755)
 	outPath := filepath.Join(rtDir, "xray-yacd.json")
 
 	raw, err := os.ReadFile(origPath)
 	if err != nil {
-		return origPath, nil, "", nil
+		return origPath, nil, "", nil, false
 	}
 
 	var doc map[string]any
 	if err := json.Unmarshal(raw, &doc); err != nil {
-		return origPath, nil, "", nil
+		return origPath, nil, "", nil, false
 	}
 
 	var obsList []OutboundInfo
@@ -282,14 +285,18 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	pChoice := proxyNow
 	rChoice := regionNow
 	gChoice := googleNow
+	gmChoice := gamesNow
 	groupMu.Unlock()
 
 	proxyResolved := resolveGroupTarget(pChoice, sel, firstProxy)
 	regionResolved := resolveGroupTarget(rChoice, proxyResolved, firstProxy)
 	googleResolved := resolveGroupTarget(gChoice, proxyResolved, firstProxy)
+	gamesResolved := resolveGroupTarget(gmChoice, proxyResolved, "direct")
 
 	rules, _ := routing["rules"].([]any)
 	var parsedRules []YacdRule
+	hasGames := false
+
 	for _, rItem := range rules {
 		rm, ok := rItem.(map[string]any)
 		if !ok {
@@ -304,7 +311,12 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 
 		cat := classifyRuleGroup(rm)
-		if target != "direct" && target != "block" {
+		if cat == "Games" {
+			hasGames = true
+			delete(rm, "balancerTag")
+			rm["outboundTag"] = gamesResolved
+			target = gamesResolved
+		} else if target != "direct" && target != "block" {
 			delete(rm, "balancerTag")
 			switch cat {
 			case "Region":
@@ -481,8 +493,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 
 	encoded, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
-		return origPath, obsList, sel, parsedRules
+		return origPath, obsList, sel, parsedRules, hasGames
 	}
 	_ = os.WriteFile(outPath, encoded, 0644)
-	return outPath, obsList, sel, parsedRules
+	return outPath, obsList, sel, parsedRules, hasGames
 }
