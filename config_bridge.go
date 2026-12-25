@@ -101,6 +101,13 @@ func detectActiveModeAndProc() (connType string, procName string, procPath strin
 	return
 }
 
+func splitHostPortSafe(hp string) (string, string) {
+	if idx := strings.LastIndex(hp, ":"); idx >= 0 {
+		return hp[:idx], hp[idx+1:]
+	}
+	return hp, ""
+}
+
 func parseAccessLine(line string) {
 	if strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") {
 		return
@@ -190,6 +197,32 @@ func parseAccessLine(line string) {
 	connMu.Unlock()
 }
 
+func classifyRuleGroup(rm map[string]any) string {
+	if doms, ok := rm["domain"].([]any); ok {
+		for _, d := range doms {
+			ds := strings.ToLower(fmt.Sprint(d))
+			if strings.Contains(ds, "category-games") {
+				return "Games"
+			}
+			if strings.Contains(ds, "google") || strings.Contains(ds, "youtube") || strings.Contains(ds, "openai") || strings.Contains(ds, "gstatic") {
+				return "Google"
+			}
+			if strings.HasSuffix(ds, ":id") || strings.HasSuffix(ds, ".id") {
+				return "Region"
+			}
+		}
+	}
+	if ips, ok := rm["ip"].([]any); ok {
+		for _, ip := range ips {
+			is := strings.ToLower(fmt.Sprint(ip))
+			if is == "geoip:id" {
+				return "Region"
+			}
+		}
+	}
+	return "Proxy"
+}
+
 func resolveGroupTarget(choice string, proxyTarget string, firstProxy string) string {
 	switch choice {
 	case "", "AUTO", "URL-Test", "Proxy", "PROXY":
@@ -262,7 +295,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 
 		injectMark666(m)
 
-		// Auto-migrate deprecated wsSettings.headers.Host -> wsSettings.host untuk Xray 26.12+
 		if stream, ok := m["streamSettings"].(map[string]any); ok {
 			if ws, ok := stream["wsSettings"].(map[string]any); ok {
 				if hdrs, ok := ws["headers"].(map[string]any); ok {
@@ -281,7 +313,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			}
 		}
 
-				addr := ""
+		addr := ""
 		port := 0
 		if settings, ok := m["settings"].(map[string]any); ok {
 			if vnext, ok := settings["vnext"].([]any); ok && len(vnext) > 0 {
@@ -344,10 +376,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			}
 		}
 
-		if addr != "" && net.ParseIP(addr) == nil {
-			domainSet[addr] = true
-		}
-
 		obsList = append(obsList, OutboundInfo{
 			Tag:     tag,
 			Proto:   proto,
@@ -365,7 +393,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		outboundDomains = append(outboundDomains, d)
 	}
 
-	// Pre-resolve semua domain server outbound memakai wanDNS (192.168.100.1) dan masukkan ke dns.hosts
 	dnsCfg, _ := doc["dns"].(map[string]any)
 	if dnsCfg == nil {
 		dnsCfg = map[string]any{
