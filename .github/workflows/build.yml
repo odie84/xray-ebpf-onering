@@ -108,12 +108,13 @@ jobs:
 
       - name: Build single-binary xray-xhttp-ebpf-onering (linux/arm64)
         run: |
-          python3 -c '
+          python3 - << 'EOF'
           p = "ebpf_loader.go"
           s = open(p).read()
-          s = s.replace("\"github.com\"\n\t\"github.com\"\n\t\"github.com\"", "\"github.com\"\n\t\"github.com\"\n\t\"github.com\"")
-          open(p, "w").write(s)
-          '
+          old_block = '"github.com"\n\t"github.com"\n\t"github.com"'
+          new_block = '"github.com"\n\t"github.com"\n\t"github.com"'
+          open(p, "w").write(s.replace(old_block, new_block))
+          EOF
           rm -rf go.mod go.sum
           go mod init xray-xhttp-ebpf-onering
           go mod tidy
