@@ -439,6 +439,10 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	routing["domainStrategy"] = "AsIs"
 
+	validTagSet := map[string]bool{}
+	for _, t := range proxyTags {
+		validTagSet[t] = true
+	}
 	sel := forcedTag
 	if sel == "" || sel == "proxy-balancer" || sel == "AUTO" || sel == "URL-Test" {
 		if b, err := os.ReadFile(filepath.Join(rtDir, "selected_proxy.txt")); err == nil {
@@ -453,6 +457,15 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	groupMu.Lock()
+	if regionNow != "" && regionNow != "DIRECT" && regionNow != "REJECT" && regionNow != "AUTO" && !validTagSet[regionNow] {
+		regionNow = ""
+	}
+	if googleNow != "" && googleNow != "DIRECT" && googleNow != "REJECT" && googleNow != "AUTO" && !validTagSet[googleNow] {
+		googleNow = ""
+	}
+	if gamesNow != "" && gamesNow != "DIRECT" && gamesNow != "REJECT" && gamesNow != "AUTO" && !validTagSet[gamesNow] {
+		gamesNow = ""
+	}
 	if len(proxyTags) > 1 {
 		if regionNow == "" {
 			regionNow = proxyTags[len(proxyTags)-1]
