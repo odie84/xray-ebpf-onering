@@ -270,12 +270,19 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			}
 		}
 
-		addr := ""
+				addr := ""
 		port := 0
 		if settings, ok := m["settings"].(map[string]any); ok {
 			if vnext, ok := settings["vnext"].([]any); ok && len(vnext) > 0 {
 				if v0, ok := vnext[0].(map[string]any); ok {
 					addr, _ = v0["address"].(string)
+					if addr != "" && net.ParseIP(addr) == nil {
+						if rip := resolveViaWanDNS(addr, wanDNS); rip != "" {
+							domainSet[addr] = true
+							addr = rip
+							v0["address"] = rip
+						}
+					}
 					if p, ok := v0["port"].(float64); ok {
 						port = int(p)
 					}
@@ -300,12 +307,26 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			} else if servers, ok := settings["servers"].([]any); ok && len(servers) > 0 {
 				if s0, ok := servers[0].(map[string]any); ok {
 					addr, _ = s0["address"].(string)
+					if addr != "" && net.ParseIP(addr) == nil {
+						if rip := resolveViaWanDNS(addr, wanDNS); rip != "" {
+							domainSet[addr] = true
+							addr = rip
+							s0["address"] = rip
+						}
+					}
 					if p, ok := s0["port"].(float64); ok {
 						port = int(p)
 					}
 				}
 			} else {
 				addr, _ = settings["address"].(string)
+				if addr != "" && net.ParseIP(addr) == nil {
+					if rip := resolveViaWanDNS(addr, wanDNS); rip != "" {
+						domainSet[addr] = true
+						addr = rip
+						settings["address"] = rip
+					}
+				}
 				if p, ok := settings["port"].(float64); ok {
 					port = int(p)
 				}
