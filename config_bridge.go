@@ -63,6 +63,44 @@ func resolveViaWanDNS(domain, wanDNS string) string {
 	return ips[0].String()
 }
 
+func detectActiveModeAndProc() (connType string, procName string, procPath string) {
+	procName = filepath.Base(os.Args[0])
+	if procName == "" {
+		procName = "xray"
+	}
+	procPath = "/etc/xbox/bin/" + procName
+	connType = "TProxy"
+
+	if strings.Contains(strings.ToLower(procName), "ebpf") {
+		connType = "eBPF"
+	}
+
+	if raw, err := os.ReadFile("/etc/xbox/setting.ini"); err == nil {
+		for _, line := range strings.Split(string(raw), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "network_mode=") {
+				mode := strings.ToLower(strings.Trim(strings.TrimPrefix(line, "network_mode="), `"' `))
+				switch mode {
+				case "ebpf":
+					connType = "eBPF"
+				case "tproxy":
+					connType = "TProxy"
+				case "redirect":
+					connType = "Redirect"
+				case "tun":
+					connType = "TUN"
+				case "enhance":
+					connType = "Enhance"
+				case "mixed":
+					connType = "Mixed"
+				}
+				break
+			}
+		}
+	}
+	return
+}
+
 func parseAccessLine(line string) {
 	if strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") {
 		return
@@ -114,21 +152,23 @@ func parseAccessLine(line string) {
 		chains = []string{chainTag}
 	}
 
+	connType, procName, procPath := detectActiveModeAndProc()
+
 	connMu.Lock()
 	connSeq++
 	c := YacdConn{
 		ID: fmt.Sprintf("xr-%d", connSeq),
 		Metadata: YacdConnMeta{
 			Network:         netProto,
-			Type:            "eBPF",
+			Type:            connType,
 			SourceIP:        srcIP,
 			DestinationIP:   dstHost,
 			SourcePort:      srcPort,
 			DestinationPort: dstPort,
 			Host:            dstHost,
 			DNSMode:         "normal",
-			Process:         "xray-ebpf",
-			ProcessPath:     "/etc/xbox/bin/xray-ebpf",
+			Process:         procName,
+			ProcessPath:     procPath,
 			SpecialProxy:    "",
 			UID:             0,
 		},
