@@ -32,6 +32,18 @@ jobs:
             -c ebpf/tproxy_redir.bpf.c -o ebpf/tproxy_redir.bpf.o
           ls -lh ebpf/tproxy_redir.bpf.o
 
+      - name: Restore full Xray Go import paths
+        run: |
+          python3 -c '
+          p = "yacd_api.go"
+          s = open(p).read()
+          dom = "github" + ".com/xtls/xray-core/"
+          s = s.replace("routerCmd \"github" + ".com\"", "routerCmd \"" + dom + "app/router/command\"")
+          s = s.replace("statsCmd \"github" + ".com\"", "statsCmd \"" + dom + "app/stats/command\"")
+          s = s.replace("\t\"github" + ".com\"\n\t\"github" + ".com\"", "\t\"" + dom + "common/serial\"\n\t\"" + dom + "infra/conf\"")
+          open(p, "w").write(s)
+          '
+
       - name: Build latest XTLS/Xray-core + XHTTP & OneRing patch
         run: |
           mkdir -p embed
