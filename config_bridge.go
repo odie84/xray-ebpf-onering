@@ -571,12 +571,12 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			if p, ok := m["port"].(float64); ok {
 				if int(p) == 9898 {
 					hasTproxyIn = true
-					m["listen"] = "127.0.0.1"
+					delete(m, "listen")
 					m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
 				}
 				if int(p) == 1053 {
 					hasDnsIn = true
-					m["listen"] = "127.0.0.1"
+					delete(m, "listen")
 					m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
 				}
 			}
