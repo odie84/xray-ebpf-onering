@@ -3,176 +3,165 @@ package main
 import (
 	"crypto/sha1"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"net"
 	"net/http"
-	"os/exec"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 var (
-	statsMu       sync.RWMutex
-	totalUp       uint64
-	totalDown     uint64
-	instUpSpeed   uint64
-	instDownSpeed uint64
-	pollerStarted bool
+	statsMu      sync.RWMutex
+	totalUp      int64
+	totalDown    int64
+	lastUpRate   int64
+	lastDownRate int64
+	pollerActive bool
 )
 
 func startStatsPoller() {
 	statsMu.Lock()
-	if pollerStarted {
+	if pollerActive {
 		statsMu.Unlock()
 		return
 	}
-	pollerStarted = true
+	pollerActive = true
 	statsMu.Unlock()
 
-	var prevUp, prevDown uint64
-	first := true
+	var prevUp int64
+	var prevDown int64
+	initialized := false
+	lastTick := time.Now()
 
 	for {
 		time.Sleep(1 * time.Second)
-		if xrayBinPath == "" {
-			continue
+		now := time.Now()
+		dt := now.Sub(lastTick).Seconds()
+		if dt <= 0.1 {
+			dt = 1.0
 		}
-		out, err := exec.Command(xrayBinPath, "api", "statsquery", "--server=127.0.0.1:10085", "-pattern", "outbound>>>").Output()
-		if err != nil {
-			continue
-		}
-		var up, down uint64
-		lines := strings.Split(string(out), "\n")
-		var curName string
-		for _, ln := range lines {
-			ln = strings.TrimSpace(ln)
-			if strings.HasPrefix(ln, `"name":`) {
-				curName = strings.Trim(strings.TrimPrefix(ln, `"name":`), ` ",`)
-			} else if strings.HasPrefix(ln, `"value":`) {
-				valStr := strings.Trim(strings.TrimPrefix(ln, `"value":`), ` ",`)
-				v, _ := strconv.ParseUint(valStr, 10, 64)
-				if strings.Contains(curName, ">>>traffic>>>uplink") && !strings.Contains(curName, "outbound>>>api>>>") && !strings.Contains(curName, "outbound>>>direct>>>") && !strings.Contains(curName, "outbound>>>block>>>") {
-					up += v
-				} else if strings.Contains(curName, ">>>traffic>>>downlink") && !strings.Contains(curName, "outbound>>>api>>>") && !strings.Contains(curName, "outbound>>>direct>>>") && !strings.Contains(curName, "outbound>>>block>>>") {
-					down += v
-				}
-			}
-		}
+		lastTick = now
+
+		upRaw, downRaw := queryXrayTraffic()
+		curUp := int64(upRaw)
+		curDown := int64(downRaw)
 
 		statsMu.Lock()
-		if !first && up >= prevUp && down >= prevDown {
-			instUpSpeed = up - prevUp
-			instDownSpeed = down - prevDown
+		if !initialized || curUp < prevUp || curDown < prevDown {
+			prevUp = curUp
+			prevDown = curDown
+			totalUp = curUp
+			totalDown = curDown
+			lastUpRate = 0
+			lastDownRate = 0
+			initialized = true
 		} else {
-			instUpSpeed = 0
-			instDownSpeed = 0
+			dUp := curUp - prevUp
+			dDown := curDown - prevDown
+			prevUp = curUp
+			prevDown = curDown
+			totalUp = curUp
+			totalDown = curDown
+			lastUpRate = int64(float64(dUp) / dt)
+			lastDownRate = int64(float64(dDown) / dt)
 		}
-		prevUp = up
-		prevDown = down
-		totalUp = up
-		totalDown = down
-		first = false
 		statsMu.Unlock()
 	}
 }
 
-func getInstantSpeed() (uint64, uint64) {
+func getInstantSpeed() (int64, int64) {
 	statsMu.RLock()
 	defer statsMu.RUnlock()
-	return instUpSpeed, instDownSpeed
+	return lastUpRate, lastDownRate
 }
 
 func buildConnectionsPayload() map[string]any {
+	statsMu.RLock()
+	u := totalUp
+	d := totalDown
+	statsMu.RUnlock()
+
 	connMu.Lock()
 	list := make([]YacdConn, len(recentConn))
 	copy(list, recentConn)
 	connMu.Unlock()
 
-	// Urutkan terbaru di atas
-	for i, j := 0, len(list)-1; i < j; i, j = i+1, j-1 {
-		list[i], list[j] = list[j], list[i]
+	if list == nil {
+		list = []YacdConn{}
 	}
-
-	statsMu.RLock()
-	up := totalUp
-	down := totalDown
-	statsMu.RUnlock()
-
 	return map[string]any{
+		"downloadTotal": d,
+		"uploadTotal":   u,
 		"connections":   list,
-		"downloadTotal": down,
-		"uploadTotal":   up,
 	}
 }
 
 func isWebSocketUpgrade(r *http.Request) bool {
-	return strings.Contains(strings.ToLower(r.Header.Get("Upgrade")), "websocket")
+	return strings.Contains(strings.ToLower(r.Header.Get("Connection")), "upgrade") &&
+		strings.EqualFold(r.Header.Get("Upgrade"), "websocket")
 }
 
 func hijackWS(w http.ResponseWriter, r *http.Request) (net.Conn, bool) {
 	key := r.Header.Get("Sec-WebSocket-Key")
 	if key == "" {
-		http.Error(w, "missing ws key", http.StatusBadRequest)
+		http.Error(w, "missing websocket key", http.StatusBadRequest)
 		return nil, false
 	}
 	h := sha1.New()
-	h.Write([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
+	_, _ = h.Write([]byte(key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"))
 	accept := base64.StdEncoding.EncodeToString(h.Sum(nil))
 
 	hj, ok := w.(http.Hijacker)
 	if !ok {
+		http.Error(w, "hijack unsupported", http.StatusInternalServerError)
 		return nil, false
 	}
-	conn, bufrw, err := hj.Hijack()
+	conn, buf, err := hj.Hijack()
 	if err != nil {
 		return nil, false
 	}
+
 	resp := "HTTP/1.1 101 Switching Protocols\r\n" +
 		"Upgrade: websocket\r\n" +
 		"Connection: Upgrade\r\n" +
 		"Sec-WebSocket-Accept: " + accept + "\r\n\r\n"
-	_, _ = bufrw.WriteString(resp)
-	_ = bufrw.Flush()
+	_, _ = buf.WriteString(resp)
+	_ = buf.Flush()
 	return conn, true
 }
 
-func writeWSFrame(conn net.Conn, payload []byte) error {
-	l := len(payload)
-	var hdr []byte
-	if l <= 125 {
-		hdr = []byte{0x81, byte(l)}
-	} else if l <= 65535 {
-		hdr = []byte{0x81, 126, byte(l >> 8), byte(l)}
-	} else {
-		hdr = []byte{
-			0x81, 127,
-			byte(l >> 56), byte(l >> 48), byte(l >> 40), byte(l >> 32),
-			byte(l >> 24), byte(l >> 16), byte(l >> 8), byte(l),
-		}
+func writeWSJSON(conn net.Conn, payload any) error {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return err
 	}
-	if _, err := conn.Write(hdr); err != nil {
+	return writeWSFrame(conn, data)
+}
+
+func writeWSFrame(conn net.Conn, payload []byte) error {
+	_ = conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	length := len(payload)
+	var header []byte
+	if length <= 125 {
+		header = []byte{0x81, byte(length)}
+	} else if length <= 65535 {
+		header = make([]byte, 4)
+		header[0] = 0x81
+		header[1] = 126
+		binary.BigEndian.PutUint16(header[2:4], uint16(length))
+	} else {
+		header = make([]byte, 10)
+		header[0] = 0x81
+		header[1] = 127
+		binary.BigEndian.PutUint64(header[2:10], uint64(length))
+	}
+	if _, err := conn.Write(header); err != nil {
 		return err
 	}
 	_, err := conn.Write(payload)
 	return err
-}
-
-func serveConnectionsWS(w http.ResponseWriter, r *http.Request) {
-	conn, ok := hijackWS(w, r)
-	if !ok {
-		return
-	}
-	defer conn.Close()
-
-	for {
-		b, _ := json.Marshal(buildConnectionsPayload())
-		if err := writeWSFrame(conn, b); err != nil {
-			return
-		}
-		time.Sleep(1 * time.Second)
-	}
 }
 
 func serveTrafficWS(w http.ResponseWriter, r *http.Request) {
@@ -180,12 +169,11 @@ func serveTrafficWS(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	for {
 		up, down := getInstantSpeed()
-		b, _ := json.Marshal(map[string]any{"up": up, "down": down})
-		if err := writeWSFrame(conn, b); err != nil {
+		if err := writeWSJSON(conn, map[string]any{"up": up, "down": down}); err != nil {
 			return
 		}
 		time.Sleep(1 * time.Second)
@@ -197,14 +185,28 @@ func serveMemoryWS(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	for {
-		b, _ := json.Marshal(map[string]any{"inuse": 28 * 1024 * 1024, "oslimit": 0})
-		if err := writeWSFrame(conn, b); err != nil {
+		if err := writeWSJSON(conn, map[string]any{"inuse": 28 * 1024 * 1024, "oslimit": 0}); err != nil {
 			return
 		}
 		time.Sleep(2 * time.Second)
+	}
+}
+
+func serveConnectionsWS(w http.ResponseWriter, r *http.Request) {
+	conn, ok := hijackWS(w, r)
+	if !ok {
+		return
+	}
+	defer func() { _ = conn.Close() }()
+
+	for {
+		if err := writeWSJSON(conn, buildConnectionsPayload()); err != nil {
+			return
+		}
+		time.Sleep(1 * time.Second)
 	}
 }
 
@@ -213,25 +215,31 @@ func serveLogsWS(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
-	sent := 0
+	lastIdx := 0
 	for {
 		logMu.Lock()
 		n := len(logRing)
-		if sent > n {
-			sent = 0
+		var batch []string
+		if n > lastIdx {
+			batch = append(batch, logRing[lastIdx:n]...)
+			lastIdx = n
+		} else if n < lastIdx {
+			batch = append(batch, logRing...)
+			lastIdx = n
 		}
-		newLines := append([]string(nil), logRing[sent:]...)
-		sent = n
 		logMu.Unlock()
 
-		for _, ln := range newLines {
-			b, _ := json.Marshal(map[string]any{
-				"type":    "info",
-				"payload": ln,
-			})
-			if err := writeWSFrame(conn, b); err != nil {
+		for _, line := range batch {
+			lvl := "info"
+			lower := strings.ToLower(line)
+			if strings.Contains(lower, "error") || strings.Contains(lower, "failed") {
+				lvl = "error"
+			} else if strings.Contains(lower, "warn") {
+				lvl = "warning"
+			}
+			if err := writeWSJSON(conn, map[string]any{"type": lvl, "payload": line}); err != nil {
 				return
 			}
 		}
