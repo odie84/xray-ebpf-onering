@@ -6,7 +6,31 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"net"
 )
+
+func detectWanDNS() string {
+	candidates := []string{
+		"/tmp/resolv.conf.d/resolv.conf.auto",
+		"/tmp/resolv.conf.auto",
+	}
+	for _, path := range candidates {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			continue
+		}
+		for _, line := range strings.Split(string(raw), "\n") {
+			fields := strings.Fields(strings.TrimSpace(line))
+			if len(fields) >= 2 && fields[0] == "nameserver" {
+				ip := fields[1]
+				if ip != "127.0.0.1" && ip != "::1" && ip != "0.0.0.0" {
+					return ip
+				}
+			}
+		}
+	}
+	return "1.1.1.1"
+}
 
 func parseAccessLine(line string) {
 	if strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") {
@@ -170,9 +194,11 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		return origPath, nil, "", nil, false
 	}
 
+	wanDNS := detectWanDNS()
 	var obsList []OutboundInfo
 	var proxyTags []string
 	var firstProxy string
+	var outboundDomains []string
 
 	rawObs, _ := doc["outbounds"].([]any)
 	for _, item := range rawObs {
@@ -255,6 +281,10 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			}
 		}
 
+		if addr != "" && net.ParseIP(addr) == nil {
+			outboundDomains = append(outboundDomains, addr)
+		}
+
 		obsList = append(obsList, OutboundInfo{
 			Tag:     tag,
 			Proto:   proto,
@@ -264,6 +294,24 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		proxyTags = append(proxyTags, tag)
 		if firstProxy == "" {
 			firstProxy = tag
+		}
+	}
+
+	// Ganti 223.5.5.5 dengan DNS WAN lokal router (/tmp/resolv.conf.d/resolv.conf.auto) agar tidak diblokir operator
+	if dnsCfg, ok := doc["dns"].(map[string]any); ok {
+		if srvs, ok := dnsCfg["servers"].([]any); ok {
+			for i, sItem := range srvs {
+				if sm, ok := sItem.(map[string]any); ok {
+					if a, _ := sm["address"].(string); a == "223.5.5.5" {
+						sm["address"] = wanDNS
+						if len(outboundDomains) > 0 {
+							sm["domains"] = outboundDomains
+						}
+					}
+				} else if str, ok := sItem.(string); ok && str == "223.5.5.5" {
+					srvs[i] = wanDNS
+				}
+			}
 		}
 	}
 
@@ -322,6 +370,15 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		if !ok {
 			continue
 		}
+		// Ganti IP 223.5.5.5 pada rule dns-internal menjadi wanDNS
+		if ips, ok := rm["ip"].([]any); ok {
+			for i, ip := range ips {
+				if fmt.Sprint(ip) == "223.5.5.5" {
+					ips[i] = wanDNS
+				}
+			}
+		}
+
 		target, _ := rm["outboundTag"].(string)
 		if target == "" {
 			target, _ = rm["balancerTag"].(string)
@@ -428,7 +485,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			"tag":      "dns-in",
 			"port":     1053,
 			"protocol": "dokodemo-door",
-			"settings": map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp"},
+			"settings": map[string]any{"address": wanDNS, "port": 53, "network": "tcp,udp"},
 		})
 	}
 	doc["inbounds"] = inbounds
