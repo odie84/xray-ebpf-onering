@@ -21,13 +21,14 @@ var (
 	delayHistory = map[string][]map[string]any{}
 	curLogLevel  = "info"
 
-	groupMu    sync.RWMutex
-	urlTestNow = ""
-	proxyNow   = "AUTO"
-	regionNow  = ""
-	googleNow  = ""
-	gamesNow   = "DIRECT"
-	globalNow  = "Proxy"
+	hasGamesRule bool
+	groupMu      sync.RWMutex
+	urlTestNow   = ""
+	proxyNow     = "AUTO"
+	regionNow    = ""
+	googleNow    = ""
+	gamesNow     = "DIRECT"
+	globalNow    = "Proxy"
 )
 
 func tailLogFile(path string) {
@@ -139,11 +140,12 @@ func reloadRuntimeAndRestart(newTag string, args []string) {
 		_ = os.WriteFile(filepath.Join("/tmp/.xbox-xr-rt", "selected_proxy.txt"), []byte(newTag), 0644)
 	}
 	cfgMu.Lock()
-	newCfg, obs, sel, rules := buildRuntimeConfig(origCfgPath, newTag)
+	newCfg, obs, sel, rules, hasGm := buildRuntimeConfig(origCfgPath, newTag)
 	runCfgPath = newCfg
 	outboundList = obs
 	selectedTag = sel
 	yacdRules = rules
+	hasGamesRule = hasGm
 	cfgMu.Unlock()
 	_ = startManagedXray(args, newCfg)
 }
@@ -262,6 +264,7 @@ func startYacdBridge(args []string) {
 		cfgMu.RLock()
 		obs := append([]OutboundInfo(nil), outboundList...)
 		sel := selectedTag
+		hasGm := hasGamesRule
 		cfgMu.RUnlock()
 
 		proxies := map[string]any{
@@ -330,8 +333,6 @@ func startYacdBridge(args []string) {
 			}
 			googleAll = append(googleAll, "DIRECT")
 
-			gamesAll := append([]string{"DIRECT", "Proxy"}, names...)
-
 			proxies["Proxy"] = map[string]any{
 				"name":    "Proxy",
 				"type":    "Selector",
@@ -356,19 +357,28 @@ func startYacdBridge(args []string) {
 				"udp":     true,
 				"history": []any{},
 			}
-			proxies["Games"] = map[string]any{
-				"name":    "Games",
-				"type":    "Selector",
-				"now":     gmNow,
-				"all":     gamesAll,
-				"udp":     true,
-				"history": []any{},
+
+			globalAll := []string{"Proxy", "Region", "Google"}
+			if hasGm {
+				gamesAll := append([]string{"DIRECT", "Proxy"}, names...)
+				proxies["Games"] = map[string]any{
+					"name":    "Games",
+					"type":    "Selector",
+					"now":     gmNow,
+					"all":     gamesAll,
+					"udp":     true,
+					"history": []any{},
+				}
+				globalAll = append(globalAll, "Games")
 			}
+			globalAll = append(globalAll, "AUTO", "DIRECT")
+			globalAll = append(globalAll, names...)
+
 			proxies["GLOBAL"] = map[string]any{
 				"name":    "GLOBAL",
 				"type":    "Selector",
 				"now":     glNow,
-				"all":     append([]string{"Proxy", "Region", "Google", "Games", "AUTO", "DIRECT"}, names...),
+				"all":     globalAll,
 				"udp":     true,
 				"history": []any{},
 			}
