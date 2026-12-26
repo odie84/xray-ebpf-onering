@@ -620,7 +620,8 @@ func startYacdBridge(xrayArgs []string) {
 			if bestDelay < 999999 {
 				autoHist = []any{map[string]any{"time": nowStr, "delay": bestDelay}}
 			}
-			proxiesMap["AUTO"] = map[string]any{
+			
+						proxiesMap["AUTO"] = map[string]any{
 				"name":    "AUTO",
 				"type":    "URLTest",
 				"udp":     true,
@@ -645,17 +646,6 @@ func startYacdBridge(xrayArgs []string) {
 			subAll := make([]string, 0, len(nodeNames)+3)
 			subAll = append(subAll, "Proxy", "AUTO")
 			subAll = append(subAll, nodeNames...)
-			subAll = append(subAll, "DIRECT")
-			proxiesMap["Region"] = map[string]any{
-				"name":    "Region",
-				"type":    "Selector",
-				"udp":     true,
-				"now":     rNow,
-				"all":     subAll,
-				"history": []any{},
-			}
-
-			subAll := append([]string{"Proxy", "AUTO"}, nodeNames...)
 			subAll = append(subAll, "DIRECT")
 			proxiesMap["Region"] = map[string]any{
 				"name":    "Region",
