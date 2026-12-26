@@ -472,8 +472,9 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 		routing["balancers"] = []any{
 			map[string]any{
-				"tag":      "balancer-auto",
-				"selector": proxyTags,
+				"tag":         "balancer-auto",
+				"selector":    proxyTags,
+				"fallbackTag": firstProxy,
 				"strategy": map[string]any{
 					"type": "leastPing",
 				},
