@@ -63,11 +63,7 @@ func startStatsPoller() {
 	pollerActive = true
 	statsMu.Unlock()
 
-	var prevUp int64
-	var prevDown int64
-	initialized := false
 	lastTick := time.Now()
-
 	for {
 		time.Sleep(1 * time.Second)
 		now := time.Now()
@@ -77,29 +73,10 @@ func startStatsPoller() {
 		}
 		lastTick = now
 
-		upRaw, downRaw := queryXrayTraffic()
-		curUp := int64(upRaw)
-		curDown := int64(downRaw)
-
+		dUp, dDown := queryXrayTrafficStats()
 		statsMu.Lock()
-		if !initialized || curUp < prevUp || curDown < prevDown {
-			prevUp = curUp
-			prevDown = curDown
-			totalUp = curUp
-			totalDown = curDown
-			lastUpRate = 0
-			lastDownRate = 0
-			initialized = true
-		} else {
-			dUp := curUp - prevUp
-			dDown := curDown - prevDown
-			prevUp = curUp
-			prevDown = curDown
-			totalUp = curUp
-			totalDown = curDown
-			lastUpRate = int64(float64(dUp) / dt)
-			lastDownRate = int64(float64(dDown) / dt)
-		}
+		lastUpRate = int64(float64(dUp) / dt)
+		lastDownRate = int64(float64(dDown) / dt)
 		statsMu.Unlock()
 	}
 }
