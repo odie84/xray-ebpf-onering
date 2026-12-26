@@ -41,8 +41,8 @@ func setupEbpfPolicyRouting() {
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.all.accept_local=1").Run()
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.br-lan.accept_local=1").Run()
 
-	_ = exec.Command("ip", "rule", "del", "fwmark", "0x1000000", "lookup", "2024").Run()
-	_ = exec.Command("ip", "rule", "del", "fwmark", "0x1000001", "lookup", "2024").Run()
+	_ = exec.Command("ip", "rule", "del", "pref", "100").Run()
+	_ = exec.Command("ip", "rule", "del", "pref", "101").Run()
 	_ = exec.Command("ip", "rule", "add", "fwmark", "0x1000000", "lookup", "2024", "pref", "100").Run()
 	_ = exec.Command("ip", "rule", "add", "fwmark", "0x1000001", "lookup", "2024", "pref", "101").Run()
 	_ = exec.Command("ip", "route", "replace", "local", "0.0.0.0/0", "dev", "lo", "table", "2024").Run()
@@ -50,8 +50,8 @@ func setupEbpfPolicyRouting() {
 	_ = exec.Command("nft", "add", "table", "inet", "xbox_ebpf").Run()
 	_ = exec.Command("nft", "flush", "table", "inet", "xbox_ebpf").Run()
 	_ = exec.Command("nft", "add", "chain", "inet", "xbox_ebpf", "prerouting", "{ type filter hook prerouting priority mangle; policy accept; }").Run()
-	_ = exec.Command("nft", "add", "rule", "inet", "xbox_ebpf", "prerouting", "iifname", "lo", "meta", "mark", "0x1000000", "meta", "l4proto", "{ tcp, udp }", "tproxy", "ip", "to", "127.0.0.1:9898", "accept").Run()
-	_ = exec.Command("nft", "add", "rule", "inet", "xbox_ebpf", "prerouting", "iifname", "lo", "meta", "mark", "0x1000001", "meta", "l4proto", "{ tcp, udp }", "tproxy", "ip", "to", "127.0.0.1:1053", "accept").Run()
+	_ = exec.Command("nft", "add", "rule", "inet", "xbox_ebpf", "prerouting", "iifname", "br-lan", "meta", "mark", "0x1000000", "meta", "l4proto", "{ tcp, udp }", "tproxy", "ip", "to", "127.0.0.1:9898", "accept").Run()
+	_ = exec.Command("nft", "add", "rule", "inet", "xbox_ebpf", "prerouting", "iifname", "br-lan", "meta", "mark", "0x1000001", "meta", "l4proto", "{ tcp, udp }", "tproxy", "ip", "to", "127.0.0.1:1053", "accept").Run()
 }
 
 func cleanupEbpfPolicyRouting() {
