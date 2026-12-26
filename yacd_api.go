@@ -26,6 +26,11 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
+type LogEntry struct {
+	Type    string `json:"type"`
+	Payload string `json:"payload"`
+}
+
 var (
 	hasGamesRule bool
 
@@ -34,7 +39,21 @@ var (
 	regionNow string
 	googleNow string
 	gamesNow  string
+
+	delayMu  sync.RWMutex
+	delayMap = map[string]int{}
+
+	connMu     sync.Mutex
+	connSeq    int64
+	recentConn []YacdConn
+
+	logMu   sync.Mutex
+	logRing []LogEntry
 )
+
+func pushLogLine(msg string) {
+	pushLog("info", msg)
+}
 
 func pushLog(lvl, msg string) {
 	msg = strings.TrimSpace(msg)
@@ -207,8 +226,7 @@ func probeOutboundDelay(ob OutboundInfo, testURL string) int {
 	return ms
 }
 
-func startYacdBridge(origCfg string, xrayArgs []string) {
-	origCfgPath = origCfg
+func startYacdBridge(xrayArgs []string) {
 	rtCfg, obs, sel, rules, hasGm := buildRuntimeConfig(origCfg, "")
 
 	cfgMu.Lock()
