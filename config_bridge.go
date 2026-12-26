@@ -732,6 +732,18 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		rules = append([]any{wanDnsRule, dnsRule}, rules...)
 	}
 	routing["rules"] = rules
+	
+	delete(rtCfgMap, "fakedns")
+	if inbs, ok := rtCfgMap["inbounds"].([]any); ok {
+		for _, item := range inbs {
+			if m, ok := item.(map[string]any); ok {
+				if sn, ok := m["sniffing"].(map[string]any); ok {
+					sn["enabled"] = true
+					sn["destOverride"] = []string{"http", "tls", "quic"}
+				}
+			}
+		}
+	}
 
 	encoded, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
