@@ -261,6 +261,15 @@ func main() {
 			os.Exit(1)
 		}
 
+		connMode, _, _ := detectActiveModeAndProc()
+		if connMode == "eBPF" {
+			lanIf, tpPort, dnsPort := readNativeEbpfParams()
+			if err := startNativeEbpf(lanIf, tpPort, dnsPort); err != nil {
+				pushLogLine("Native eBPF error: " + err.Error())
+			}
+		}
+		sigCh := make(chan os.Signal, 2)
+
 		lanIf, tproxyPort, dnsPort := readNativeEbpfParams()
 		if err := startNativeEbpf(lanIf, tproxyPort, dnsPort); err != nil {
 			pushLogLine("Native eBPF error: " + err.Error())
