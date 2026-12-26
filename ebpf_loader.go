@@ -37,6 +37,8 @@ func setupEbpfPolicyRouting() {
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.all.rp_filter=0").Run()
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.br-lan.rp_filter=0").Run()
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.all.route_localnet=1").Run()
+	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.all.accept_local=1").Run()
+	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.br-lan.accept_local=1").Run()
 	_ = exec.Command("ip", "rule", "del", "fwmark", "0x1000000", "lookup", "2024").Run()
 	_ = exec.Command("ip", "rule", "add", "fwmark", "0x1000000", "lookup", "2024", "pref", "100").Run()
 	_ = exec.Command("ip", "route", "replace", "local", "0.0.0.0/0", "dev", "lo", "table", "2024").Run()
