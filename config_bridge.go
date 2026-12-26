@@ -834,7 +834,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	doc["inbounds"] = inbounds
 
-	hasDnsOut := false
+		hasDnsOut := false
 	for _, ob := range validObs {
 		if m, ok := ob.(map[string]any); ok {
 			if t, _ := m["tag"].(string); t == "dns-out" {
@@ -877,17 +877,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	sysPol["statsOutboundUplink"] = true
 	sysPol["statsOutboundDownlink"] = true
-
-	logCfg, _ := doc["log"].(map[string]any)
-	if logCfg == nil {
-		logCfg = map[string]any{}
-		doc["log"] = logCfg
-	}
-	logCfg["access"] = filepath.Join(rtDir, "access.log")
-	logCfg["error"] = filepath.Join(rtDir, "error.log")
-	if lvl, _ := logCfg["loglevel"].(string); lvl == "" || lvl == "none" {
-		logCfg["loglevel"] = "warning"
-	}
 
 	dohDnsRule := map[string]any{
 		"type":       "field",
@@ -945,7 +934,9 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	hasDefaultRule := false
 	for _, rItem := range cleanRules {
 		if rm, ok := rItem.(map[string]any); ok {
-			if netw, _ := rm["network"].(string); netw == "tcp,udp" {
+			netw, _ := rm["network"].(string)
+			portStr, _ := rm["port"].(string)
+			if netw == "tcp,udp" || portStr == "0-65535" {
 				hasDefaultRule = true
 			}
 		}
@@ -966,7 +957,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		cleanRules = append(cleanRules, idRule, defRule)
 	}
 	routing["rules"] = cleanRules
-	
+
 	delete(doc, "fakedns")
 	if inbs, ok := doc["inbounds"].([]any); ok {
 		for _, item := range inbs {
