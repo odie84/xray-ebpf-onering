@@ -628,6 +628,26 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	hasMixedIn := false
 	for _, inb := range inbounds {
 		if m, ok := inb.(map[string]any); ok {
+			if lp, hasLp := m["listen_port"]; hasLp && m["port"] == nil {
+				m["port"] = lp
+			}
+			delete(m, "listen_port")
+			if typ, hasTyp := m["type"].(string); hasTyp {
+				switch typ {
+				case "tproxy", "redirect", "direct":
+					m["protocol"] = "dokodemo-door"
+					if m["settings"] == nil {
+						m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
+					}
+				case "mixed", "socks", "http":
+					m["protocol"] = typ
+					if m["settings"] == nil {
+						m["settings"] = map[string]any{"auth": "noauth", "udp": true}
+					}
+				}
+				delete(m, "type")
+			}
+
 			t, _ := m["tag"].(string)
 			p, _ := m["port"].(float64)
 			if t == "api" {
@@ -635,29 +655,46 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			}
 			if t == "tproxy-in" || int(p) == tproxyPort {
 				hasTproxyIn = true
+				m["protocol"] = "dokodemo-door"
 				m["port"] = tproxyPort
+				if m["settings"] == nil {
+					m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
+				}
 				delete(m, "listen")
 				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
 			}
 			if t == "redir-in" || int(p) == redirPort {
 				hasRedirIn = true
+				m["protocol"] = "dokodemo-door"
 				m["port"] = redirPort
+				if m["settings"] == nil {
+					m["settings"] = map[string]any{"network": "tcp", "followRedirect": true}
+				}
 				delete(m, "listen")
 				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "redirect"}}
 			}
 			if t == "dns-in" || int(p) == 1053 {
 				hasDnsIn = true
+				m["protocol"] = "dokodemo-door"
 				m["port"] = 1053
+				if m["settings"] == nil {
+					m["settings"] = map[string]any{"address": wanDNS, "port": 53, "network": "tcp,udp"}
+				}
 				delete(m, "listen")
 				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
 			}
 			if t == "mixed-in" || int(p) == mixedPort {
 				hasMixedIn = true
+				m["protocol"] = "mixed"
 				m["port"] = mixedPort
+				if m["settings"] == nil {
+					m["settings"] = map[string]any{"auth": "noauth", "udp": true}
+				}
 				delete(m, "listen")
 			}
 		}
 	}
+
 	if !hasApiIn {
 		inbounds = append(inbounds, map[string]any{
 			"tag":      "api",
