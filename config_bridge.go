@@ -281,7 +281,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	_ = os.MkdirAll(rtDir, 0755)
 	outPath := filepath.Join(rtDir, "xray-yacd.json")
 
-	, err := os.ReadFile(origPath)
+	raw, err := os.ReadFile(origPath)
 	if err != nil {
 		return origPath, nil, "", nil, false
 	}
