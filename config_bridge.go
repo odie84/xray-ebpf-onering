@@ -781,7 +781,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			if t == "tproxy-in" || int(p) == tproxyPort {
 				hasTproxyIn = true
 				m["protocol"] = "dokodemo-door"
-				m["listen"] = "0.0.0.0"
+				m["listen"] = "127.0.0.1"
 				m["port"] = tproxyPort
 				if m["settings"] == nil {
 					m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
@@ -791,7 +791,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			if t == "redir-in" || int(p) == redirPort {
 				hasRedirIn = true
 				m["protocol"] = "dokodemo-door"
-				m["listen"] = "0.0.0.0"
+				m["listen"] = "127.0.0.1"
 				m["port"] = redirPort
 				if m["settings"] == nil {
 					m["settings"] = map[string]any{"network": "tcp", "followRedirect": true}
