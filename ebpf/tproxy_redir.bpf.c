@@ -112,8 +112,7 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
         } else {
             skb->mark = cfg->tproxy_mark;
         }
-        bpf_skb_change_type(skb, PACKET_HOST);
-        return bpf_redirect(1, BPF_F_INGRESS);
+        return TC_ACT_OK;
     } else if (iph->protocol == IPPROTO_UDP) {
         struct udphdr *udph = l4;
         if ((void *)(udph + 1) > data_end) return TC_ACT_OK;
@@ -123,10 +122,8 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
         } else {
             skb->mark = cfg->tproxy_mark;
         }
-        bpf_skb_change_type(skb, PACKET_HOST);
-        return bpf_redirect(1, BPF_F_INGRESS);
+        return TC_ACT_OK;
     }
-    return TC_ACT_OK;
 }
 
 SEC("cgroup/connect4")
