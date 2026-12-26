@@ -368,7 +368,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 					"id":         uuidStr,
 					"encryption": "none",
 				}
-			} else if proto == "trojan" {
+			} 
+			else if proto == "trojan" {
 				m["settings"] = map[string]any{
 					"servers": []any{
 						map[string]any{"address": srv, "port": srvPort, "password": pwdStr},
@@ -411,19 +412,19 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 					hostStr = hVal
 				}
 				switch trType {
-				case "ws":
-					stream["network"] = "ws"
-					stream["wsSettings"] = map[string]any{"path": pathStr, "host": hostStr}
-				case "httpupgrade":
-					stream["network"] = "httpupgrade"
-					stream["httpupgradeSettings"] = map[string]any{"path": pathStr, "host": hostStr}
-				case "xhttp", "splithttp":
-					stream["network"] = "xhttp"
-					stream["xhttpSettings"] = map[string]any{"path": pathStr, "host": hostStr}
-				case "grpc":
-					sn, _ := trMap["service_name"].(string)
-					stream["network"] = "grpc"
-					stream["grpcSettings"] = map[string]any{"serviceName": sn}
+					case "ws":
+						stream["network"] = "ws"
+						stream["wsSettings"] = map[string]any{"path": pathStr, "host": hostStr}
+					case "httpupgrade":
+						stream["network"] = "httpupgrade"
+						stream["httpupgradeSettings"] = map[string]any{"path": pathStr, "host": hostStr}
+					case "xhttp", "splithttp":
+						stream["network"] = "xhttp"
+						stream["xhttpSettings"] = map[string]any{"path": pathStr, "host": hostStr}
+					case "grpc":
+						sn, _ := trMap["service_name"].(string)
+						stream["network"] = "grpc"
+						stream["grpcSettings"] = map[string]any{"serviceName": sn}
 				}
 			}
 			m["streamSettings"] = stream
@@ -672,14 +673,15 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			target = applyGroupTarget(rm, gmChoice, pChoice, hasBalancer, firstProxy)
 		} else if target != "direct" && target != "block" {
 			switch cat {
-			case "Region":
-				target = applyGroupTarget(rm, rChoice, pChoice, hasBalancer, firstProxy)
-			case "Google":
-				target = applyGroupTarget(rm, gChoice, pChoice, hasBalancer, firstProxy)
-			default:
-				target = applyGroupTarget(rm, pChoice, pChoice, hasBalancer, firstProxy)
+				case "Region":
+					target = applyGroupTarget(rm, rChoice, pChoice, hasBalancer, firstProxy)
+				case "Google":
+					target = applyGroupTarget(rm, gChoice, pChoice, hasBalancer, firstProxy)
+				default:
+					target = applyGroupTarget(rm, pChoice, pChoice, hasBalancer, firstProxy)
 			}
 		}
+	}
 
 		netMode := "tproxy"
 			_ = netMode
@@ -696,9 +698,9 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 						redirPort = v
 					}
 				} else if strings.HasPrefix(line, "tproxy_port=") {
-				if v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(line, "tproxy_port="), `"' `)); err == nil && v > 0 {
-					tproxyPort = v
-				}
+					if v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(line, "tproxy_port="), `"' `)); err == nil && v > 0 {
+						tproxyPort = v
+					}
 				} else if strings.HasPrefix(line, "mixed_port=") {
 					if v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(line, "mixed_port="), `"' `)); err == nil && v > 0 {
 						mixedPort = v
@@ -728,10 +730,10 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				if typ, hasTyp := m["type"].(string); hasTyp {
 					switch typ {
 						case "tproxy", "redirect", "direct":
-						m["protocol"] = "dokodemo-door"
-						if m["settings"] == nil {
-							m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
-						}
+							m["protocol"] = "dokodemo-door"
+							if m["settings"] == nil {
+								m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
+							}
 						case "mixed", "socks", "http":
 						m["protocol"] = typ
 						if m["settings"] == nil {
@@ -992,6 +994,5 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			return origPath, obsList, pChoice, parsedRules, hasGames
 		}
 		_ = os.WriteFile(outPath, encoded, 0644)
-	}
-	return outPath, obsList, pChoice, parsedRules, hasGames
+		return outPath, obsList, pChoice, parsedRules, hasGames
 }
