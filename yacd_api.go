@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -42,13 +41,6 @@ var (
 
 	delayMu  sync.RWMutex
 	delayMap = map[string]int{}
-
-	connMu     sync.Mutex
-	connSeq    int64
-	recentConn []YacdConn
-
-	logMu   sync.Mutex
-	logRing []LogEntry
 )
 
 func pushLogLine(msg string) {
@@ -227,7 +219,7 @@ func probeOutboundDelay(ob OutboundInfo, testURL string) int {
 }
 
 func startYacdBridge(xrayArgs []string) {
-	rtCfg, obs, sel, rules, hasGm := buildRuntimeConfig(origCfg, "")
+	rtCfg, obs, sel, rules, hasGm := buildRuntimeConfig(origCfgPath, "")
 
 	cfgMu.Lock()
 	runCfgPath = rtCfg
@@ -360,14 +352,14 @@ func startYacdBridge(xrayArgs []string) {
 			if !ok {
 				return
 			}
-			logMu.Lock()
-			initLogs := make([]LogEntry, len(logRing))
+						logMu.Lock()
+			initLogs := make([]string, len(logRing))
 			copy(initLogs, logRing)
 			lastIdx := len(logRing)
 			logMu.Unlock()
 
 			for _, entry := range initLogs {
-				b, _ := json.Marshal(entry)
+				b, _ := json.Marshal(map[string]string{"type": "info", "payload": entry})
 				_, _ = fmt.Fprintf(w, "%s\n", b)
 			}
 			flusher.Flush()
@@ -380,7 +372,7 @@ func startYacdBridge(xrayArgs []string) {
 					logMu.Lock()
 					if len(logRing) > lastIdx {
 						for _, entry := range logRing[lastIdx:] {
-							b, _ := json.Marshal(entry)
+							b, _ := json.Marshal(map[string]string{"type": "info", "payload": entry})
 							_, _ = fmt.Fprintf(w, "%s\n", b)
 						}
 						lastIdx = len(logRing)
@@ -389,7 +381,7 @@ func startYacdBridge(xrayArgs []string) {
 					logMu.Unlock()
 				}
 			}
-
+			
 		case p == "/connections":
 			if r.Method == http.MethodDelete {
 				connMu.Lock()
