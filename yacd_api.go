@@ -43,8 +43,6 @@ var (
 	delayMu  sync.RWMutex
 	delayMap = map[string]int{}
 	trafficMu sync.Mutex
-	totalUp   int64
-	totalDown int64
 )
 
 func pushLogLine(msg string) {
