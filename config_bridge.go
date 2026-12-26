@@ -435,7 +435,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 	}
 
-	dohURL := "https://1.1.1" + "/dns-query"
+	dohURL := wanDNS
 	if srvs, ok := dnsCfg["servers"].([]any); ok {
 		for i, sItem := range srvs {
 			if sm, ok := sItem.(map[string]any); ok {
@@ -466,7 +466,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	if hasBalancer {
 		doc["observatory"] = map[string]any{
 			"subjectSelector":   proxyTags,
-			"probeURL":          "https://gstatic.com",
+			"probeURL":          "https://gstatic.com" + "/generate_204",
 			"probeInterval":     "30s",
 			"enableConcurrency": true,
 		}
