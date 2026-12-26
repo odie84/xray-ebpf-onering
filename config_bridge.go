@@ -733,8 +733,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	routing["rules"] = rules
 	
-	delete(rtCfgMap, "fakedns")
-	if inbs, ok := rtCfgMap["inbounds"].([]any); ok {
+		delete(raw, "fakedns")
+	if inbs, ok := raw["inbounds"].([]any); ok {
 		for _, item := range inbs {
 			if m, ok := item.(map[string]any); ok {
 				if sn, ok := m["sniffing"].(map[string]any); ok {
