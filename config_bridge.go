@@ -281,7 +281,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	_ = os.MkdirAll(rtDir, 0755)
 	outPath := filepath.Join(rtDir, "xray-yacd.json")
 
-	raw, err := os.ReadFile(origPath)
+	, err := os.ReadFile(origPath)
 	if err != nil {
 		return origPath, nil, "", nil, false
 	}
@@ -733,8 +733,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	routing["rules"] = rules
 	
-		delete(raw, "fakedns")
-	if inbs, ok := raw["inbounds"].([]any); ok {
+	delete(cfg, "fakedns")
+	if inbs, ok := cfg["inbounds"].([]any); ok {
 		for _, item := range inbs {
 			if m, ok := item.(map[string]any); ok {
 				if sn, ok := m["sniffing"].(map[string]any); ok {
