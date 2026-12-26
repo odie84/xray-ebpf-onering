@@ -26,6 +26,16 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
+var (
+	hasGamesRule bool
+
+	groupMu   sync.Mutex
+	proxyNow  string
+	regionNow string
+	googleNow string
+	gamesNow  string
+)
+
 func pushLog(lvl, msg string) {
 	msg = strings.TrimSpace(msg)
 	if msg == "" {
@@ -68,68 +78,6 @@ func tailAccessLog(path string) {
 		}
 		time.Sleep(800 * time.Millisecond)
 	}
-}
-
-func startManagedXray(args []string, cfgPath string) error {
-	procMu.Lock()
-	defer procMu.Unlock()
-
-	if xrayCmd != nil && xrayCmd.Process != nil {
-		_ = xrayCmd.Process.Kill()
-		_, _ = xrayCmd.Process.Wait()
-		xrayCmd = nil
-	}
-
-	rtBin := "/tmp/.xbox-xr-rt/xray-core"
-	_ = os.MkdirAll(filepath.Dir(rtBin), 0755)
-	if selfPath, err := os.Executable(); err == nil {
-		_ = os.Remove(rtBin)
-		_ = os.Symlink(selfPath, rtBin)
-	}
-
-	newArgs := make([]string, len(args))
-	copy(newArgs, args)
-	replaced := false
-	for i := 0; i < len(newArgs); i++ {
-		if (newArgs[i] == "-c" || newArgs[i] == "-config") && i+1 < len(newArgs) {
-			newArgs[i+1] = cfgPath
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		newArgs = append(newArgs, "-c", cfgPath)
-	}
-
-	cmd := exec.Command(rtBin, newArgs...)
-	cmd.Env = append(os.Environ(), "XRAY_CORE_CHILD=1")
-	stderr, _ := cmd.StderrPipe()
-	stdout, _ := cmd.StdoutPipe()
-
-	if err := cmd.Start(); err != nil {
-		return err
-	}
-	xrayCmd = cmd
-
-	go func() {
-		sc := bufio.NewScanner(stdout)
-		for sc.Scan() {
-			pushLog("info", sc.Text())
-		}
-	}()
-	go func() {
-		sc := bufio.NewScanner(stderr)
-		for sc.Scan() {
-			line := sc.Text()
-			lvl := "warning"
-			if strings.Contains(strings.ToLower(line), "error") || strings.Contains(strings.ToLower(line), "failed") {
-				lvl = "error"
-			}
-			pushLog(lvl, line)
-		}
-	}()
-
-	return nil
 }
 
 func hotReloadRoutingLive(cfgPath string) bool {
