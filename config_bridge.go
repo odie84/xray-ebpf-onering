@@ -992,8 +992,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			return origPath, obsList, pChoice, parsedRules, hasGames
 		}
 		_ = os.WriteFile(outPath, encoded, 0644)
-		return outPath, obsList, pChoice, parsedRules, hasGames
-	}
 	}
 	return outPath, obsList, pChoice, parsedRules, hasGames
 }
