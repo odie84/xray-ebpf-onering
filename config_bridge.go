@@ -643,20 +643,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	var parsedRules []YacdRule
 	hasGames := false
 
-	for _, rItem := range rules {
-		rm, ok := rItem.(map[string]any)
-		if !ok {
-			continue
-		}
-		if ips, ok := rm["ip"].([]any); ok {
-			for i, ip := range ips {
-				if fmt.Sprint(ip) == "223.5.5.5" {
-					ips[i] = wanDNS
-				}
-			}
-		}
-
-		target, _ := rm["outboundTag"].(string)
+	target, _ := rm["outboundTag"].(string)
 		if target == "" {
 			target, _ = rm["balancerTag"].(string)
 		}
@@ -665,7 +652,9 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 
 		cat := classifyRuleGroup(rm)
-		if cat == "Games" {
+		if portStr, _ := rm["port"].(string); portStr == "0-65535" {
+			target = applyGroupTarget(rm, pChoice, pChoice, hasBalancer, firstProxy)
+		} else if cat == "Games" {
 			hasGames = true
 			target = applyGroupTarget(rm, gmChoice, pChoice, hasBalancer, firstProxy)
 		} else if target != "direct" && target != "block" {
@@ -678,37 +667,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				target = applyGroupTarget(rm, pChoice, pChoice, hasBalancer, firstProxy)
 			}
 		}
-
-		rType := "Rule"
-		payload := ""
-		if doms, ok := rm["domain"].([]any); ok && len(doms) > 0 {
-			rType = "Domain"
-			var ss []string
-			for _, d := range doms {
-				if ds, ok := d.(string); ok {
-					ss = append(ss, ds)
-				}
-			}
-			payload = strings.Join(ss, ", ")
-		} else if ips, ok := rm["ip"].([]any); ok && len(ips) > 0 {
-			rType = "IPCIDR"
-			var ss []string
-			for _, ip := range ips {
-				if is, ok := ip.(string); ok {
-					ss = append(ss, is)
-				}
-			}
-			payload = strings.Join(ss, ", ")
-		} else if netStr, ok := rm["network"].(string); ok && netStr != "" {
-			rType = "Network"
-			payload = netStr
-		}
-		parsedRules = append(parsedRules, YacdRule{
-			Type:    rType,
-			Payload: payload,
-			Proxy:   target,
-		})
-	}
 
 	netMode := "tproxy"
 			_ = netMode
