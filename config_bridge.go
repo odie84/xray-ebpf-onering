@@ -580,8 +580,9 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	dnsServers := []any{
+		map[string]any{"address": "tls://1.1.1.1:853", "tag": "dns-dot"},
 		map[string]any{"address": "https://1.1.1", "tag": "dns-proxy"},
-		map[string]any{"address": "https://8.8.8", "tag": "dns-backup"},
+		map[string]any{"address": "tcp://8.8.8.8:53", "tag": "dns-backup"},
 	}
 	if len(outboundDomains) > 0 {
 		dnsServers = append(dnsServers, map[string]any{
