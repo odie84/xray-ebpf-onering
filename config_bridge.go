@@ -635,21 +635,25 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			}
 			if t == "tproxy-in" || int(p) == tproxyPort {
 				hasTproxyIn = true
+				m["port"] = tproxyPort
 				delete(m, "listen")
 				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
 			}
 			if t == "redir-in" || int(p) == redirPort {
 				hasRedirIn = true
+				m["port"] = redirPort
 				delete(m, "listen")
 				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "redirect"}}
 			}
 			if t == "dns-in" || int(p) == 1053 {
 				hasDnsIn = true
+				m["port"] = 1053
 				delete(m, "listen")
 				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
 			}
 			if t == "mixed-in" || int(p) == mixedPort {
 				hasMixedIn = true
+				m["port"] = mixedPort
 				delete(m, "listen")
 			}
 		}
