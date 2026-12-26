@@ -912,6 +912,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 
 		var cleanRules []any
+
 		for _, rItem := range rules {
 			rm, ok := rItem.(map[string]any)
 			if !ok {
@@ -993,5 +994,5 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		_ = os.WriteFile(outPath, encoded, 0644)
 		return outPath, obsList, pChoice, parsedRules, hasGames
 	}
-	return outPath, obsList, pChoice, parsedRules, hasGames
+	
 }
