@@ -530,6 +530,7 @@ func startYacdBridge(xrayArgs []string) {
 					"name":    ob.Tag,
 					"type":    strings.ToUpper(ob.Proto),
 					"udp":     true,
+					"alive":   true,
 					"history": hist,
 				}
 			}
@@ -652,6 +653,8 @@ func startYacdBridge(xrayArgs []string) {
 				testURL := r.URL.Query().Get("url")
 				cfgMu.RLock()
 				var targetOb OutboundInfo
+				obsSnap := make([]OutboundInfo, len(outboundList))
+				copy(obsSnap, outboundList)
 				for _, ob := range outboundList {
 					if ob.Tag == tag {
 						targetOb = ob
@@ -659,6 +662,26 @@ func startYacdBridge(xrayArgs []string) {
 					}
 				}
 				cfgMu.RUnlock()
+
+				if targetOb.Address == "" {
+					best := 0
+					for _, ob := range obsSnap {
+						if ms := probeOutboundDelay(ob, testURL); ms > 0 {
+							delayMu.Lock()
+							delayMap[ob.Tag] = ms
+							delayMu.Unlock()
+							if best == 0 || ms < best {
+								best = ms
+							}
+						}
+					}
+					if best > 0 {
+						writeJSON(w, http.StatusOK, map[string]any{"delay": best})
+					} else {
+						writeJSON(w, http.StatusGatewayTimeout, map[string]any{"message": "timeout"})
+					}
+					return
+				}
 
 				ms := probeOutboundDelay(targetOb, testURL)
 				if ms > 0 {
