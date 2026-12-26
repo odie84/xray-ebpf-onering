@@ -179,9 +179,6 @@ func probeOutboundDelay(ob OutboundInfo, testURL string) int {
 	if ob.Address == "" || ob.Port <= 0 {
 		return 0
 	}
-	if testURL == "" {
-		testURL = "https://gstatic.com"
-	}
 
 	dialer := &net.Dialer{
 		Timeout: 3 * time.Second,
@@ -201,16 +198,7 @@ func probeOutboundDelay(ob OutboundInfo, testURL string) int {
 	if err != nil {
 		return 0
 	}
-	defer conn.Close()
-
-	if ob.Port == 443 {
-		tlsConn := tls.Client(conn, &tls.Config{InsecureSkipVerify: true})
-		_ = tlsConn.SetDeadline(time.Now().Add(3 * time.Second))
-		if err := tlsConn.Handshake(); err != nil {
-			return 0
-		}
-		_ = tlsConn.Close()
-	}
+	_ = conn.Close()
 
 	ms := int(time.Since(start).Milliseconds())
 	if ms <= 0 {
