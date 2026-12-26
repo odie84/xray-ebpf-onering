@@ -307,6 +307,24 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 		tag, _ := m["tag"].(string)
 		proto, _ := m["protocol"].(string)
+		if proto == "" {
+			if typ, _ := m["type"].(string); typ != "" {
+				switch strings.ToLower(typ) {
+				case "vless", "vmess", "trojan", "shadowsocks", "socks", "http":
+					proto = strings.ToLower(typ)
+					m["protocol"] = proto
+					delete(m, "type")
+				case "direct":
+					proto = "freedom"
+					m["protocol"] = proto
+					delete(m, "type")
+				case "block":
+					proto = "blackhole"
+					m["protocol"] = proto
+					delete(m, "type")
+				}
+			}
+		}
 		if tag == "" || proto == "" {
 			continue
 		}
