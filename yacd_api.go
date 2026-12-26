@@ -610,10 +610,44 @@ func startYacdBridge(xrayArgs []string) {
 
 			writeJSON(w, http.StatusOK, map[string]any{"proxies": proxiesMap})
 
+				case strings.HasPrefix(p, "/group/") && strings.HasSuffix(p, "/delay"):
+			testURL := r.URL.Query().Get("url")
+			cfgMu.RLock()
+			obs := make([]OutboundInfo, len(outboundList))
+			copy(obs, outboundList)
+			cfgMu.RUnlock()
+
+			res := map[string]int{}
+			var resMu sync.Mutex
+			var wg sync.WaitGroup
+			for _, ob := range obs {
+				wg.Add(1)
+				go func(o OutboundInfo) {
+					defer wg.Done()
+					ms := probeOutboundDelay(o, testURL)
+					if ms > 0 {
+						delayMu.Lock()
+						delayMap[o.Tag] = ms
+						delayMu.Unlock()
+						resMu.Lock()
+						res[o.Tag] = ms
+						resMu.Unlock()
+					}
+				}(ob)
+			}
+			wg.Wait()
+			writeJSON(w, http.StatusOK, res)
+
 		case strings.HasPrefix(p, "/proxies/"):
 			rest := strings.TrimPrefix(p, "/proxies/")
+			if unesc, err := url.PathUnescape(rest); err == nil {
+				rest = unesc
+			}
 			if strings.HasSuffix(rest, "/delay") {
 				tag := strings.TrimSuffix(rest, "/delay")
+				if unescTag, err := url.PathUnescape(tag); err == nil {
+					tag = unescTag
+				}
 				testURL := r.URL.Query().Get("url")
 				cfgMu.RLock()
 				var targetOb OutboundInfo
@@ -636,35 +670,6 @@ func startYacdBridge(xrayArgs []string) {
 				}
 				return
 			}
-
-			if r.Method == http.MethodPut {
-				var body struct {
-					Name string `json:"name"`
-				}
-				_ = json.NewDecoder(r.Body).Decode(&body)
-				if body.Name != "" {
-					groupMu.Lock()
-					switch rest {
-					case "Region":
-						regionNow = body.Name
-					case "Google":
-						googleNow = body.Name
-					case "Games":
-						gamesNow = body.Name
-					default:
-						proxyNow = body.Name
-					}
-					pCur := proxyNow
-					groupMu.Unlock()
-
-					go syncXrayLive(pCur, xrayArgs)
-				}
-				writeCORS(w)
-				w.WriteHeader(http.StatusNoContent)
-				return
-			}
-
-			writeJSON(w, http.StatusOK, map[string]any{"name": rest})
 
 		default:
 			fp := filepath.Join(uiDir, filepath.Clean(p))
