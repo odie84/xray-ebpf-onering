@@ -629,7 +629,9 @@ func startYacdBridge(xrayArgs []string) {
 				"history": autoHist,
 			}
 
-			proxyAll := append([]string{"AUTO"}, nodeNames...)
+			proxyAll := make([]string, 0, len(nodeNames)+2)
+			proxyAll = append(proxyAll, "AUTO")
+			proxyAll = append(proxyAll, nodeNames...)
 			proxyAll = append(proxyAll, "DIRECT")
 			proxiesMap["Proxy"] = map[string]any{
 				"name":    "Proxy",
@@ -640,14 +642,16 @@ func startYacdBridge(xrayArgs []string) {
 				"history": []any{},
 			}
 
-			gAll := append([]string{"Proxy", "AUTO"}, nodeNames...)
-			gAll = append(gAll, "DIRECT")
-			proxiesMap["GLOBAL"] = map[string]any{
-				"name":    "GLOBAL",
+			subAll := make([]string, 0, len(nodeNames)+3)
+			subAll = append(subAll, "Proxy", "AUTO")
+			subAll = append(subAll, nodeNames...)
+			subAll = append(subAll, "DIRECT")
+			proxiesMap["Region"] = map[string]any{
+				"name":    "Region",
 				"type":    "Selector",
 				"udp":     true,
-				"now":     glNow,
-				"all":     gAll,
+				"now":     rNow,
+				"all":     subAll,
 				"history": []any{},
 			}
 
@@ -670,7 +674,9 @@ func startYacdBridge(xrayArgs []string) {
 				"history": []any{},
 			}
 			if hasGm {
-				gamesAll := append([]string{"DIRECT", "Proxy", "AUTO"}, nodeNames...)
+				gamesAll := make([]string, 0, len(nodeNames)+3)
+				gamesAll = append(gamesAll, "DIRECT", "Proxy", "AUTO")
+				gamesAll = append(gamesAll, nodeNames...)
 				proxiesMap["Games"] = map[string]any{
 					"name":    "Games",
 					"type":    "Selector",
@@ -679,6 +685,22 @@ func startYacdBridge(xrayArgs []string) {
 					"all":     gamesAll,
 					"history": []any{},
 				}
+			}
+
+			gAll := make([]string, 0, len(nodeNames)+6)
+			gAll = append(gAll, "Proxy", "AUTO", "Region", "Google")
+			if hasGm {
+				gAll = append(gAll, "Games")
+			}
+			gAll = append(gAll, nodeNames...)
+			gAll = append(gAll, "DIRECT")
+			proxiesMap["GLOBAL"] = map[string]any{
+				"name":    "GLOBAL",
+				"type":    "Selector",
+				"udp":     true,
+				"now":     glNow,
+				"all":     gAll,
+				"history": []any{},
 			}
 
 			writeJSON(w, http.StatusOK, map[string]any{"proxies": proxiesMap})
