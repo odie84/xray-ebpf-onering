@@ -110,7 +110,7 @@ func splitHostPortSafe(hp string) (string, string) {
 }
 
 func parseAccessLine(line string) {
-	if strings.Contains(line, "[api -> api]") || strings.Contains(line, "127.0.0.1:10085") || strings.Contains(line, "from DNS ") {
+	if strings.Contains(line, "[api -> api]") || strings.Contains(line, "[api >> api]") || strings.Contains(line, "127.0.0.1:10085") || strings.Contains(line, "from DNS ") {
 		return
 	}
 	parts := strings.Fields(line)
@@ -146,7 +146,11 @@ func parseAccessLine(line string) {
 	if idx := strings.LastIndex(line, "["); idx >= 0 {
 		if end := strings.Index(line[idx:], "]"); end > 0 {
 			bracket := line[idx+1 : idx+end]
-			if arrow := strings.Index(bracket, "->"); arrow >= 0 {
+			arrow := strings.Index(bracket, ">>")
+			if arrow < 0 {
+				arrow = strings.Index(bracket, "->")
+			}
+			if arrow >= 0 {
 				inTag := strings.TrimSpace(bracket[:arrow])
 				outTag := strings.TrimSpace(bracket[arrow+2:])
 				if inTag != "" {
