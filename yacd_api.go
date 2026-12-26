@@ -247,11 +247,11 @@ func probeOutboundDelay(ob OutboundInfo, testURL string) int {
 }
 
 func startAutoPingLoop() {
+	lastAutoTag := ""
 	runProbeAll := func() {
 		cfgMu.RLock()
 		obs := make([]OutboundInfo, len(outboundList))
 		copy(obs, outboundList)
-		curSel := selectedTag
 		cfgMu.RUnlock()
 
 		var wg sync.WaitGroup
@@ -286,8 +286,12 @@ func startAutoPingLoop() {
 		isAuto := proxyNow == "AUTO" || proxyNow == ""
 		groupMu.Unlock()
 
-		if isAuto && bestTag != "" && bestTag != curSel {
-			go syncXrayLive("AUTO", nil)
+		if isAuto && bestTag != "" && bestTag != lastAutoTag {
+			firstRun := lastAutoTag == ""
+			lastAutoTag = bestTag
+			if !firstRun {
+				go syncXrayLive(bestTag, nil)
+			}
 		}
 	}
 
