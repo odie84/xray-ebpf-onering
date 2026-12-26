@@ -415,44 +415,31 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		outboundDomains = append(outboundDomains, d)
 	}
 
-	dnsCfg, _ := doc["dns"].(map[string]any)
-	if dnsCfg == nil {
-		dnsCfg = map[string]any{
-			"tag":           "dns-internal",
-			"queryStrategy": "UseIPv4",
-		}
-		doc["dns"] = dnsCfg
+		hostsMap := map[string]any{
+		"cloudflare-dns.com": []string{"1.1.1.1", "1.0.0.1"},
+		"dns.google":         []string{"8.8.8.8", "8.8.4.4"},
 	}
-	hostsMap, _ := dnsCfg["hosts"].(map[string]any)
-	if hostsMap == nil {
-		hostsMap = map[string]any{}
-		dnsCfg["hosts"] = hostsMap
-	}
-	hostsMap["cloudflare-dns.com"] = []string{"1.1.1.1", "1.0.0.1"}
 	for _, dom := range outboundDomains {
 		if resolvedIP := resolveViaWanDNS(dom, wanDNS); resolvedIP != "" {
 			hostsMap[dom] = resolvedIP
 		}
 	}
 
-	dohURL := wanDNS
-	if srvs, ok := dnsCfg["servers"].([]any); ok {
-		for i, sItem := range srvs {
-			if sm, ok := sItem.(map[string]any); ok {
-				if a, _ := sm["address"].(string); a == "223.5.5.5" {
-					sm["address"] = wanDNS
-					if len(outboundDomains) > 0 {
-						sm["domains"] = outboundDomains
-					}
-				}
-			} else if str, ok := sItem.(string); ok {
-				if str == "223.5.5.5" {
-					srvs[i] = wanDNS
-				} else if str == "1.1.1.1" || str == "8.8.8.8" || strings.HasPrefix(str, "https://1.1.1") {
-					srvs[i] = dohURL
-				}
-			}
-		}
+	doc["dns"] = map[string]any{
+		"tag":           "dns-internal",
+		"queryStrategy": "UseIPv4",
+		"disableCache":  false,
+		"hosts":         hostsMap,
+		"servers": []any{
+			map[string]any{
+				"address": "https://" + "1.1.1.1" + "/dns-query",
+				"tag":     "dns-proxy",
+			},
+			map[string]any{
+				"address": "https://" + "8.8.8.8" + "/dns-query",
+				"tag":     "dns-backup",
+			},
+		},
 	}
 
 	routing, _ := doc["routing"].(map[string]any)
@@ -700,12 +687,13 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		logCfg["loglevel"] = "warning"
 	}
 
-	wanDnsRule := map[string]any{
-		"type":        "field",
-		"inboundTag":  []string{"dns-internal"},
-		"ip":          []string{wanDNS},
-		"outboundTag": "direct",
+	dohDnsRule := map[string]any{
+		"type":       "field",
+		"inboundTag": []string{"dns-internal"},
+		"ip":         []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
 	}
+	applyGroupTarget(dohDnsRule, pChoice, pChoice, hasBalancer, firstProxy)
+
 	dnsRule := map[string]any{
 		"type":        "field",
 		"inboundTag":  []string{"dns-in"},
@@ -727,9 +715,9 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 	}
 	if !hasApiRule {
-		rules = append([]any{apiRule, wanDnsRule, dnsRule}, rules...)
+		rules = append([]any{apiRule, dohDnsRule, dnsRule}, rules...)
 	} else {
-		rules = append([]any{wanDnsRule, dnsRule}, rules...)
+		rules = append([]any{dohDnsRule, dnsRule}, rules...)
 	}
 	routing["rules"] = rules
 	
