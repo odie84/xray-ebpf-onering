@@ -16,8 +16,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"net"
-	"net/http"
 	"net/url"
 
 	routerCmd "github.com"
