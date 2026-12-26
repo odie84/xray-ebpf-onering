@@ -643,6 +643,19 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	var parsedRules []YacdRule
 	hasGames := false
 
+	for _, rItem := range rules {
+		rm, ok := rItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		if ips, ok := rm["ip"].([]any); ok {
+			for i, ip := range ips {
+				if fmt.Sprint(ip) == "223.5.5.5" {
+					ips[i] = wanDNS
+				}
+			}
+		}
+
 	target, _ := rm["outboundTag"].(string)
 		if target == "" {
 			target, _ = rm["balancerTag"].(string)
@@ -692,15 +705,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				}
 			}
 		}
-	}
-	if tproxyPort <= 0 {
-		tproxyPort = 9898
-	}
-	if redirPort <= 0 {
-		redirPort = 9797
-	}
-	if mixedPort <= 0 {
-		mixedPort = 7890
 	}
 
 	isEbpf := strings.Contains(strings.ToLower(filepath.Base(os.Args[0])), "ebpf") || os.Getenv("XRAY_EBPF") == "1"
@@ -777,7 +781,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 	}
 
-		if !hasApiIn {
+	if !hasApiIn {
 		inbounds = append(inbounds, map[string]any{
 			"tag":      "api",
 			"listen":   "127.0.0.1",
@@ -937,7 +941,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 		cleanRules = append(cleanRules, rm)
 	}
-	routing["rules"] = cleanRules
+
 	hasDefaultRule := false
 	for _, rItem := range cleanRules {
 		if rm, ok := rItem.(map[string]any); ok {
@@ -961,6 +965,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 
 		cleanRules = append(cleanRules, idRule, defRule)
 	}
+	routing["rules"] = cleanRules
 	
 	delete(doc, "fakedns")
 	if inbs, ok := doc["inbounds"].([]any); ok {
