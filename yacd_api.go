@@ -235,7 +235,18 @@ func startYacdBridge(xrayArgs []string) {
 	go tailAccessLog("/tmp/.xbox-xr-rt/access.log")
 
 	mux := http.NewServeMux()
-	uiDir := "/etc/xbox/ui"
+	uiDir := "/etc/xbox/mihomo/ui"
+	for _, cand := range []string{
+		"/etc/xbox/mihomo/ui",
+		"/etc/xbox/sing-box/ui",
+		"/etc/xbox/xray/ui",
+		"/etc/xbox/ui",
+	} {
+		if _, err := os.Stat(filepath.Join(cand, "index.html")); err == nil {
+			uiDir = cand
+			break
+		}
+	}
 
 	writeCORS := func(w http.ResponseWriter) {
 		w.Header().Set("Access-Control-Allow-Origin", "*")
@@ -260,8 +271,9 @@ func startYacdBridge(xrayArgs []string) {
 		p := r.URL.Path
 		switch {
 		case p == "/" || p == "/ui" || p == "/ui/":
-			if _, err := os.Stat(filepath.Join(uiDir, "index.html")); err == nil {
-				http.Redirect(w, r, "/ui/index.html", http.StatusFound)
+			idxPath := filepath.Join(uiDir, "index.html")
+			if _, err := os.Stat(idxPath); err == nil {
+				http.ServeFile(w, r, idxPath)
 				return
 			}
 			writeJSON(w, http.StatusOK, map[string]string{"hello": "clash"})
@@ -609,6 +621,11 @@ func startYacdBridge(xrayArgs []string) {
 			writeJSON(w, http.StatusOK, map[string]any{"name": rest})
 
 		default:
+			fp := filepath.Join(uiDir, filepath.Clean(p))
+			if st, err := os.Stat(fp); err == nil && !st.IsDir() {
+				http.ServeFile(w, r, fp)
+				return
+			}
 			writeCORS(w)
 			w.WriteHeader(http.StatusNotFound)
 		}
