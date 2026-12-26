@@ -337,6 +337,97 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			continue
 		}
 
+				if proto == "freedom" || proto == "blackhole" || proto == "dns" || tag == "api" || tag == "direct" || tag == "block" || tag == "dns-out" {
+			if tag == "direct" || tag == "dns-out" || proto == "freedom" || proto == "dns" {
+				injectMark666(m)
+			}
+			continue
+		}
+
+		if srv, hasSrv := m["server"].(string); hasSrv && srv != "" {
+			srvPort := 443
+			if sp, ok := m["server_port"].(float64); ok && sp > 0 {
+				srvPort = int(sp)
+			}
+			uuidStr, _ := m["uuid"].(string)
+			pwdStr, _ := m["password"].(string)
+			if net.ParseIP(srv) == nil {
+				if rip := resolveViaWanDNS(srv, wanDNS); rip != "" {
+					domainSet[srv] = true
+					srv = rip
+				}
+			}
+			if proto == "vless" {
+				m["settings"] = map[string]any{
+					"address":    srv,
+					"port":       srvPort,
+					"id":         uuidStr,
+					"encryption": "none",
+				}
+			} else if proto == "trojan" {
+				m["settings"] = map[string]any{
+					"servers": []any{
+						map[string]any{"address": srv, "port": srvPort, "password": pwdStr},
+					},
+				}
+			}
+			stream := map[string]any{}
+			if tlsMap, ok := m["tls"].(map[string]any); ok {
+				if en, _ := tlsMap["enabled"].(bool); en {
+					stream["security"] = "tls"
+					sni, _ := tlsMap["server_name"].(string)
+					insec, _ := tlsMap["insecure"].(bool)
+					tlsCfg := map[string]any{
+						"serverName":    sni,
+						"allowInsecure": insec,
+					}
+					if alpn, ok := tlsMap["alpn"]; ok {
+						tlsCfg["alpn"] = alpn
+					}
+					if utls, ok := tlsMap["utls"].(map[string]any); ok {
+						if fp, ok := utls["fingerprint"].(string); ok && fp != "" {
+							tlsCfg["fingerprint"] = fp
+						}
+					}
+					stream["tlsSettings"] = tlsCfg
+				}
+			}
+			if trMap, ok := m["transport"].(map[string]any); ok {
+				trType, _ := trMap["type"].(string)
+				pathStr, _ := trMap["path"].(string)
+				hostStr := ""
+				if hdrs, ok := trMap["headers"].(map[string]any); ok {
+					for hk, hv := range hdrs {
+						if strings.EqualFold(hk, "Host") {
+							hostStr, _ = hv.(string)
+						}
+					}
+				}
+				if hVal, ok := trMap["host"].(string); ok && hVal != "" {
+					hostStr = hVal
+				}
+				switch trType {
+				case "ws":
+					stream["network"] = "ws"
+					stream["wsSettings"] = map[string]any{"path": pathStr, "host": hostStr}
+				case "httpupgrade":
+					stream["network"] = "httpupgrade"
+					stream["httpupgradeSettings"] = map[string]any{"path": pathStr, "host": hostStr}
+				case "xhttp", "splithttp":
+					stream["network"] = "xhttp"
+					stream["xhttpSettings"] = map[string]any{"path": pathStr, "host": hostStr}
+				case "grpc":
+					sn, _ := trMap["service_name"].(string)
+					stream["network"] = "grpc"
+					stream["grpcSettings"] = map[string]any{"serviceName": sn}
+				}
+			}
+			m["streamSettings"] = stream
+			for _, k := range []string{"server", "server_port", "uuid", "password", "tls", "transport", "flow", "packet_encoding", "multiplex", "domain_strategy"} {
+				delete(m, k)
+			}
+		}
+
 		injectMark666(m)
 
 		if stream, ok := m["streamSettings"].(map[string]any); ok {
@@ -882,6 +973,29 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		cleanRules = append(cleanRules, rm)
 	}
 	routing["rules"] = cleanRules
+	hasDefaultRule := false
+	for _, rItem := range cleanRules {
+		if rm, ok := rItem.(map[string]any); ok {
+			if netw, _ := rm["network"].(string); netw == "tcp,udp" {
+				hasDefaultRule = true
+			}
+		}
+	}
+	if !hasDefaultRule && (hasBalancer || firstProxy != "") {
+		idRule := map[string]any{
+			"type":   "field",
+			"domain": []string{"geosite:geolocation-id"},
+		}
+		applyGroupTarget(idRule, rChoice, pChoice, hasBalancer, firstProxy)
+
+		defRule := map[string]any{
+			"type":    "field",
+			"network": "tcp,udp",
+		}
+		applyGroupTarget(defRule, pChoice, pChoice, hasBalancer, firstProxy)
+
+		cleanRules = append(cleanRules, idRule, defRule)
+	}
 	
 	delete(doc, "fakedns")
 	if inbs, ok := doc["inbounds"].([]any); ok {
@@ -894,6 +1008,10 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			}
 		}
 	}
+
+	delete(doc, "route")
+	delete(doc, "experimental")
+	delete(doc, "http_clients")
 
 	encoded, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
