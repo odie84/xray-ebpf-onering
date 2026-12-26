@@ -261,8 +261,8 @@ func main() {
 			os.Exit(1)
 		}
 
-		connMode, _, _ := detectActiveModeAndProc()
-		if connMode == "eBPF" {
+		connMode, procName, _ := detectActiveModeAndProc()
+		if connMode == "eBPF" || strings.Contains(strings.ToLower(procName), "ebpf") {
 			lanIf, tpPort, dnsPort := readNativeEbpfParams()
 			if err := startNativeEbpf(lanIf, tpPort, dnsPort); err != nil {
 				pushLogLine("Native eBPF error: " + err.Error())
