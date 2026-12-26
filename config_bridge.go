@@ -383,11 +383,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			uuidStr, _ := m["uuid"].(string)
 			pwdStr, _ := m["password"].(string)
 			if net.ParseIP(srv) == nil {
-				if rip := resolveViaWanDNS(srv, wanDNS); rip != "" {
-					domainSet[srv] = true
-					srv = rip
-				}
-			}
+ 				domainSet[srv] = true
+ 			}
 			if proto == "vless" {
 				m["settings"] = map[string]any{
 					"address":    srv,
@@ -577,15 +574,34 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 	}
 
+		var outboundDomains []string
+	for dom := range domainSet {
+		outboundDomains = append(outboundDomains, dom)
+	}
+
+	dnsServers := []any{
+		map[string]any{"address": "https://1.1.1", "tag": "dns-proxy"},
+		map[string]any{"address": "https://8.8.8", "tag": "dns-backup"},
+	}
+	if len(outboundDomains) > 0 {
+		dnsServers = append(dnsServers, map[string]any{
+			"address":      "1.1.1.1",
+			"port":         53,
+			"domains":      outboundDomains,
+			"skipFallback": true,
+			"tag":          "dns-direct",
+		})
+	}
+
 	doc["dns"] = map[string]any{
 		"tag":           "dns-internal",
 		"queryStrategy": "UseIPv4",
 		"disableCache":  false,
-		"hosts":         hostsMap,
-		"servers": []any{
-			map[string]any{"address": "https://1.1.1", "tag": "dns-proxy"},
-			map[string]any{"address": "https://8.8.8", "tag": "dns-backup"},
+		"hosts": map[string]any{
+			"cloudflare-dns.com": []string{"1.1.1.1", "1.0.0.1"},
+			"dns.google":         []string{"8.8.8.8", "8.8.4.4"},
 		},
+		"servers": dnsServers,
 	}
 
 	routing, _ := doc["routing"].(map[string]any)
@@ -897,6 +913,12 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	sysPol["statsOutboundUplink"] = true
 	sysPol["statsOutboundDownlink"] = true
+
+	 directDnsRule := map[string]any{
+ 		"type":        "field",
+ 		"inboundTag":  []string{"dns-direct"},
+ 		"outboundTag": "direct",
+ 	}
 
 	dohDnsRule := map[string]any{
 		"type":       "field",
