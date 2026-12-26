@@ -1013,6 +1013,11 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	delete(doc, "route")
 	delete(doc, "experimental")
 	delete(doc, "http_clients")
+	doc["log"] = map[string]any{
+		"access":   "/tmp/.xbox-xr-rt/access.log",
+		"error":    "/tmp/.xbox-xr-rt/error.log",
+		"loglevel": "warning",
+	}
 
 	encoded, err := json.MarshalIndent(doc, "", "  ")
 	if err != nil {
