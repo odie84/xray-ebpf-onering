@@ -108,7 +108,7 @@ func hotReloadRoutingLive(cfgPath string) bool {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
-	conn, err := grpc.DialContext(ctx, "127.0.0.1:10085", grpc.WithTransportCredentials(insecure.NewCredentials()), grpc.WithBlock())
+	conn, err := grpc.NewClient("127.0.0.1:10085", grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		return false
 	}
@@ -119,7 +119,11 @@ func hotReloadRoutingLive(cfgPath string) bool {
 		Config:       serial.ToTypedMessage(pbRouter),
 		ShouldAppend: false,
 	})
-	return err == nil
+	if err != nil {
+		pushLog("warning", "Live route reload note: "+err.Error())
+		return false
+	}
+	return true
 }
 
 func syncXrayLive(newTag string, args []string) {
@@ -132,14 +136,8 @@ func syncXrayLive(newTag string, args []string) {
 	hasGamesRule = hasGm
 	cfgMu.Unlock()
 
-	if hotReloadRoutingLive(newCfg) {
-		syncBypassPids()
-		return
-	}
-
-	_ = startManagedXray(args, newCfg)
+	_ = hotReloadRoutingLive(newCfg)
 	syncBypassPids()
-	time.AfterFunc(800*time.Millisecond, syncBypassPids)
 }
 
 func queryXrayTrafficStats() (int64, int64) {
