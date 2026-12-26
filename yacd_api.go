@@ -181,35 +181,42 @@ func queryXrayTrafficStats() (int64, int64) {
 }
 
 func probeOutboundDelay(ob OutboundInfo, testURL string) int {
+	syncBypassPids()
+	if testURL == "" {
+		testURL = "http://gstatic.com"
+	}
+	if pURL, err := url.Parse("http://127.0.0.1:7890"); err == nil {
+		cli := &http.Client{
+			Timeout: 4 * time.Second,
+			Transport: &http.Transport{
+				Proxy:                 http.ProxyURL(pURL),
+				DisableKeepAlives:     true,
+				TLSHandshakeTimeout:   3 * time.Second,
+				ResponseHeaderTimeout: 3 * time.Second,
+			},
+		}
+		t0 := time.Now()
+		if resp, err := cli.Get(testURL); err == nil {
+			_ = resp.Body.Close()
+			if ms := int(time.Since(t0).Milliseconds()); ms > 0 {
+				return ms
+			}
+			return 1
+		}
+	}
 	if ob.Address == "" || ob.Port <= 0 {
 		return 0
 	}
-
-	dialer := &net.Dialer{
-		Timeout: 3 * time.Second,
-		Control: func(network, address string, c syscall.RawConn) error {
-			var sockErr error
-			if err := c.Control(func(fd uintptr) {
-				sockErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_MARK, 666)
-			}); err != nil {
-				return err
-			}
-			return sockErr
-		},
-	}
-
-	start := time.Now()
-	conn, err := dialer.Dial("tcp4", net.JoinHostPort(ob.Address, strconv.Itoa(ob.Port)))
+	t0 := time.Now()
+	c, err := net.DialTimeout("tcp4", net.JoinHostPort(ob.Address, strconv.Itoa(ob.Port)), 3*time.Second)
 	if err != nil {
 		return 0
 	}
-	_ = conn.Close()
-
-	ms := int(time.Since(start).Milliseconds())
-	if ms <= 0 {
-		ms = 1
+	_ = c.Close()
+	if ms := int(time.Since(t0).Milliseconds()); ms > 0 {
+		return ms
 	}
-	return ms
+	return 1
 }
 
 func startAutoPingLoop() {
@@ -453,11 +460,39 @@ func startYacdBridge(xrayArgs []string) {
 			writeCORS(w)
 			w.WriteHeader(http.StatusNoContent)
 
-		case p == "/rules":
+				case p == "/rules":
 			cfgMu.RLock()
 			rSnap := make([]YacdRule, len(yacdRules))
 			copy(rSnap, yacdRules)
 			cfgMu.RUnlock()
+			if len(rSnap) == 0 {
+				if raw, err := os.ReadFile("/tmp/.xbox-xr-rt/xray-yacd.json"); err == nil {
+					var doc map[string]any
+					if json.Unmarshal(raw, &doc) == nil {
+						if rt, ok := doc["routing"].(map[string]any); ok {
+							if rList, ok := rt["rules"].([]any); ok {
+								for _, item := range rList {
+									rm, ok := item.(map[string]any)
+									if !ok {
+										continue
+									}
+									px, _ := rm["outboundTag"].(string)
+									if px == "" {
+										px, _ = rm["balancerTag"].(string)
+									}
+									if doms, ok := rm["domain"].([]any); ok && len(doms) > 0 {
+										rSnap = append(rSnap, YacdRule{Type: "Domain", Payload: fmt.Sprint(doms[0]), Proxy: px})
+									} else if ips, ok := rm["ip"].([]any); ok && len(ips) > 0 {
+										rSnap = append(rSnap, YacdRule{Type: "IPCIDR", Payload: fmt.Sprint(ips[0]), Proxy: px})
+									} else if netw, _ := rm["network"].(string); netw != "" {
+										rSnap = append(rSnap, YacdRule{Type: "Match", Payload: netw, Proxy: px})
+									}
+								}
+							}
+						}
+					}
+				}
+			}
 			if rSnap == nil {
 				rSnap = []YacdRule{}
 			}
