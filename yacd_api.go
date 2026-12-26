@@ -133,6 +133,10 @@ func syncXrayLive(newTag string, args []string) {
 	restartMu.Lock()
 	defer restartMu.Unlock()
 
+	if len(args) == 0 {
+		args = os.Args[1:]
+	}
+
 	cfgMu.Lock()
 	newCfg, obs, sel, rules, hasGm := buildRuntimeConfig(origCfgPath, newTag)
 	runCfgPath = newCfg
@@ -142,8 +146,7 @@ func syncXrayLive(newTag string, args []string) {
 	hasGamesRule = hasGm
 	cfgMu.Unlock()
 
-	restartXrayCoreOnly(newCfg)
-	syncBypassPids()
+	_ = startManagedXray(args, newCfg)
 }
 
 func restartXrayCoreOnly(cfgPath string) {
