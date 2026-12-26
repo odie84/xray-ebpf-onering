@@ -41,18 +41,34 @@ func setupEbpfPolicyRouting() {
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.all.accept_local=1").Run()
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.br-lan.accept_local=1").Run()
 
-	_ = exec.Command("ip", "rule", "del", "pref", "100").Run()
-	_ = exec.Command("ip", "rule", "del", "pref", "101").Run()
-	_ = exec.Command("ip", "rule", "add", "fwmark", "0x1000000", "lookup", "2024", "pref", "100").Run()
-	_ = exec.Command("ip", "rule", "add", "fwmark", "0x1000001", "lookup", "2024", "pref", "101").Run()
+	_ = exec.Command("ip", "rule", "del", "pref", "90").Run()
+	_ = exec.Command("ip", "rule", "del", "pref", "91").Run()
+	_ = exec.Command("ip", "rule", "add", "fwmark", "0x2024", "lookup", "2024", "pref", "90").Run()
 	_ = exec.Command("ip", "route", "replace", "local", "0.0.0.0/0", "dev", "lo", "table", "2024").Run()
 
-	_ = exec.Command("nft", "add", "table", "inet", "xbox_ebpf").Run()
-	_ = exec.Command("nft", "flush", "table", "inet", "xbox_ebpf").Run()
-	_ = exec.Command("nft", "add", "chain", "inet", "xbox_ebpf", "prerouting", "{ type filter hook prerouting priority mangle; policy accept; }").Run()
-	_ = exec.Command("nft", "add", "rule", "inet", "xbox_ebpf", "prerouting", "iifname", "br-lan", "meta", "mark", "0x1000000", "meta", "l4proto", "{ tcp, udp }", "tproxy", "ip", "to", "127.0.0.1:9898", "accept").Run()
-	_ = exec.Command("nft", "add", "rule", "inet", "xbox_ebpf", "prerouting", "iifname", "br-lan", "meta", "mark", "0x1000001", "meta", "l4proto", "{ tcp, udp }", "tproxy", "ip", "to", "127.0.0.1:1053", "accept").Run()
+	nftScript := `table inet xbox_ebpf
+delete table inet xbox_ebpf
+table inet xbox_ebpf {
+  set local4 {
+    type ipv4_addr
+    flags interval
+    elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 }
+  }
+  chain prerouting {
+    type filter hook prerouting priority mangle; policy accept;
+    meta mark 666 return
+    iifname "br-lan" meta l4proto { tcp, udp } th dport 53 meta mark set 0x2024 tproxy ip to 127.0.0.1:1053 accept
+    fib daddr type local return
+    ip daddr @local4 return
+    iifname "br-lan" meta l4proto { tcp, udp } meta mark set 0x2024 tproxy ip to 127.0.0.1:9898 accept
+  }
 }
+`
+	cmd := exec.Command("nft", "-f", "-")
+	cmd.Stdin = strings.NewReader(nftScript)
+	_ = cmd.Run()
+}
+
 
 func cleanupEbpfPolicyRouting() {
 	_ = exec.Command("ip", "rule", "del", "fwmark", "0x1000000", "lookup", "2024").Run()
