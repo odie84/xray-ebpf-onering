@@ -690,6 +690,15 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
 		})
 	}
+	if !hasDnsIn {
+		inbounds = append(inbounds, map[string]any{
+			"tag":            "dns-in",
+			"port":           1053,
+			"protocol":       "dokodemo-door",
+			"settings":       map[string]any{"address": wanDNS, "port": 53, "network": "tcp,udp"},
+			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
+		})
+	}
 	doc["inbounds"] = inbounds
 
 	hasDnsOut := false
