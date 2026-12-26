@@ -341,7 +341,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			continue
 		}
 
-				if proto == "freedom" || proto == "blackhole" || proto == "dns" || tag == "api" || tag == "direct" || tag == "block" || tag == "dns-out" {
+		if proto == "freedom" || proto == "blackhole" || proto == "dns" || tag == "api" || tag == "direct" || tag == "block" || tag == "dns-out" {
 			if tag == "direct" || tag == "dns-out" || proto == "freedom" || proto == "dns" {
 				injectMark666(m)
 			}
@@ -544,7 +544,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		outboundDomains = append(outboundDomains, d)
 	}
 
-		hostsMap := map[string]any{
+	hostsMap := map[string]any{
 		"cloudflare-dns.com": []string{"1.1.1.1", "1.0.0.1"},
 		"dns.google":         []string{"8.8.8.8", "8.8.4.4"},
 	}
@@ -656,7 +656,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			}
 		}
 
-	target, _ := rm["outboundTag"].(string)
+		target, _ := rm["outboundTag"].(string)
 		if target == "" {
 			target, _ = rm["balancerTag"].(string)
 		}
@@ -681,308 +681,309 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			}
 		}
 
-	netMode := "tproxy"
+		netMode := "tproxy"
 			_ = netMode
-	redirPort := 9797
-	tproxyPort := 9898
-	mixedPort := 7890
-	if rawIni, err := os.ReadFile("/etc/xbox/setting.ini"); err == nil {
-		for _, line := range strings.Split(string(rawIni), "\n") {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "network_mode=") {
-				netMode = strings.ToLower(strings.Trim(strings.TrimPrefix(line, "network_mode="), `"' `))
-			} else if strings.HasPrefix(line, "redir_port=") {
-				if v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(line, "redir_port="), `"' `)); err == nil && v > 0 {
-					redirPort = v
-				}
-			} else if strings.HasPrefix(line, "tproxy_port=") {
+		redirPort := 9797
+		tproxyPort := 9898
+		mixedPort := 7890
+		if rawIni, err := os.ReadFile("/etc/xbox/setting.ini"); err == nil {
+			for _, line := range strings.Split(string(rawIni), "\n") {
+				line = strings.TrimSpace(line)
+				if strings.HasPrefix(line, "network_mode=") {
+					netMode = strings.ToLower(strings.Trim(strings.TrimPrefix(line, "network_mode="), `"' `))
+				} else if strings.HasPrefix(line, "redir_port=") {
+					if v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(line, "redir_port="), `"' `)); err == nil && v > 0 {
+						redirPort = v
+					}
+				} else if strings.HasPrefix(line, "tproxy_port=") {
 				if v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(line, "tproxy_port="), `"' `)); err == nil && v > 0 {
 					tproxyPort = v
 				}
-			} else if strings.HasPrefix(line, "mixed_port=") {
-				if v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(line, "mixed_port="), `"' `)); err == nil && v > 0 {
-					mixedPort = v
+				} else if strings.HasPrefix(line, "mixed_port=") {
+					if v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(line, "mixed_port="), `"' `)); err == nil && v > 0 {
+						mixedPort = v
+					}
 				}
 			}
 		}
-	}
 
-	isEbpf := strings.Contains(strings.ToLower(filepath.Base(os.Args[0])), "ebpf") || os.Getenv("XRAY_EBPF") == "1"
-	tproxyListen := "0.0.0.0"
-	if isEbpf {
-		tproxyListen = "127.0.0.1"
-	}
+		isEbpf := strings.Contains(strings.ToLower(filepath.Base(os.Args[0])), "ebpf") || os.Getenv("XRAY_EBPF") == "1"
+		tproxyListen := "0.0.0.0"
+		if isEbpf {
+			tproxyListen = "127.0.0.1"
+		}
 
-	inbounds, _ := doc["inbounds"].([]any)
-	hasApiIn := false
-	hasTproxyIn := false
-	hasRedirIn := false
-	hasDnsIn := false
-	hasMixedIn := false
-	for _, inb := range inbounds {
-		if m, ok := inb.(map[string]any); ok {
-			if lp, hasLp := m["listen_port"]; hasLp && m["port"] == nil {
-				m["port"] = lp
-			}
-			delete(m, "listen_port")
-			if typ, hasTyp := m["type"].(string); hasTyp {
-				switch typ {
-				case "tproxy", "redirect", "direct":
+		inbounds, _ := doc["inbounds"].([]any)
+		hasApiIn := false
+		hasTproxyIn := false
+		hasRedirIn := false
+		hasDnsIn := false
+		hasMixedIn := false
+		for _, inb := range inbounds {
+			if m, ok := inb.(map[string]any); ok {
+				if lp, hasLp := m["listen_port"]; hasLp && m["port"] == nil {
+					m["port"] = lp
+				}
+				delete(m, "listen_port")
+				if typ, hasTyp := m["type"].(string); hasTyp {
+					switch typ {
+						case "tproxy", "redirect", "direct":
+						m["protocol"] = "dokodemo-door"
+						if m["settings"] == nil {
+							m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
+						}
+						case "mixed", "socks", "http":
+						m["protocol"] = typ
+						if m["settings"] == nil {
+							m["settings"] = map[string]any{"auth": "noauth", "udp": true}
+						}
+					}
+					delete(m, "type")
+				}
+
+				t, _ := m["tag"].(string)
+				p, _ := m["port"].(float64)
+				if t == "api" {
+					hasApiIn = true
+				}
+				if t == "tproxy-in" || int(p) == tproxyPort {
+					hasTproxyIn = true
 					m["protocol"] = "dokodemo-door"
-					if m["settings"] == nil {
-						m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
-					}
-				case "mixed", "socks", "http":
-					m["protocol"] = typ
-					if m["settings"] == nil {
-						m["settings"] = map[string]any{"auth": "noauth", "udp": true}
-					}
+					m["listen"] = tproxyListen
+					m["port"] = tproxyPort
+					m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
+					m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
 				}
-				delete(m, "type")
-			}
-
-			t, _ := m["tag"].(string)
-			p, _ := m["port"].(float64)
-			if t == "api" {
-				hasApiIn = true
-			}
-			if t == "tproxy-in" || int(p) == tproxyPort {
-				hasTproxyIn = true
-				m["protocol"] = "dokodemo-door"
-				m["listen"] = tproxyListen
-				m["port"] = tproxyPort
-				m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
-				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
-			}
-			if t == "redir-in" || int(p) == redirPort {
-				hasRedirIn = true
-				m["protocol"] = "dokodemo-door"
-				m["listen"] = "0.0.0.0"
-				m["port"] = redirPort
-				m["settings"] = map[string]any{"network": "tcp", "followRedirect": true}
-				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "redirect"}}
-			}
-			if t == "dns-in" || int(p) == 1053 || int(p) == 53 {
-				hasDnsIn = true
-				m["tag"] = "dns-in"
-				m["protocol"] = "dokodemo-door"
-				m["listen"] = tproxyListen
-				m["port"] = 1053
-				m["settings"] = map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true}
-				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
-			}
-			if t == "mixed-in" || int(p) == mixedPort {
-				hasMixedIn = true
-				m["protocol"] = "mixed"
-				m["listen"] = "0.0.0.0"
-				m["port"] = mixedPort
-				m["settings"] = map[string]any{"auth": "noauth", "udp": true}
+				if t == "redir-in" || int(p) == redirPort {
+					hasRedirIn = true
+					m["protocol"] = "dokodemo-door"
+					m["listen"] = "0.0.0.0"
+					m["port"] = redirPort
+					m["settings"] = map[string]any{"network": "tcp", "followRedirect": true}
+					m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "redirect"}}
+				}
+				if t == "dns-in" || int(p) == 1053 || int(p) == 53 {
+					hasDnsIn = true
+					m["tag"] = "dns-in"
+					m["protocol"] = "dokodemo-door"
+					m["listen"] = tproxyListen
+					m["port"] = 1053
+					m["settings"] = map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true}
+					m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
+				}
+				if t == "mixed-in" || int(p) == mixedPort {
+					hasMixedIn = true
+					m["protocol"] = "mixed"
+					m["listen"] = "0.0.0.0"
+					m["port"] = mixedPort
+					m["settings"] = map[string]any{"auth": "noauth", "udp": true}
+				}
 			}
 		}
-	}
 
-	if !hasApiIn {
-		inbounds = append(inbounds, map[string]any{
-			"tag":      "api",
-			"listen":   "127.0.0.1",
-			"port":     10085,
-			"protocol": "dokodemo-door",
-			"settings": map[string]any{"address": "127.0.0.1"},
-		})
-	}
-	if !hasTproxyIn {
-		inbounds = append(inbounds, map[string]any{
-			"tag":            "tproxy-in",
-			"listen": tproxyListen,
-			"port":           tproxyPort,
-			"protocol":       "dokodemo-door",
-			"settings":       map[string]any{"network": "tcp,udp", "followRedirect": true},
-			"sniffing":       map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
-		})
-	}
-	if !hasRedirIn {
-		inbounds = append(inbounds, map[string]any{
-			"tag":            "redir-in",
-			"listen":         "0.0.0.0",
-			"port":           redirPort,
-			"protocol":       "dokodemo-door",
-			"settings":       map[string]any{"network": "tcp", "followRedirect": true},
-			"sniffing":       map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "redirect"}},
-		})
-	}
-	if !hasMixedIn {
-		inbounds = append(inbounds, map[string]any{
-			"tag":      "mixed-in",
-			"listen":   "0.0.0.0",
-			"port":     mixedPort,
-			"protocol": "mixed",
-			"settings": map[string]any{"auth": "noauth", "udp": true},
-			"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
-		})
-	}
-	if !hasDnsIn {
-		inbounds = append(inbounds, map[string]any{
-			"tag":            "dns-in",
-			"listen": tproxyListen,
-			"port":           1053,
-			"protocol":       "dokodemo-door",
-			"settings":       map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
-		})
-	}
-	doc["inbounds"] = inbounds
+		if !hasApiIn {
+			inbounds = append(inbounds, map[string]any{
+				"tag":      "api",
+				"listen":   "127.0.0.1",
+				"port":     10085,
+				"protocol": "dokodemo-door",
+				"settings": map[string]any{"address": "127.0.0.1"},
+			})
+		}
+		if !hasTproxyIn {
+			inbounds = append(inbounds, map[string]any{
+				"tag":            "tproxy-in",
+				"listen": tproxyListen,
+				"port":           tproxyPort,
+				"protocol":       "dokodemo-door",
+				"settings":       map[string]any{"network": "tcp,udp", "followRedirect": true},
+				"sniffing":       map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
+				"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
+			})
+		}
+		if !hasRedirIn {
+			inbounds = append(inbounds, map[string]any{
+				"tag":            "redir-in",
+				"listen":         "0.0.0.0",
+				"port":           redirPort,
+				"protocol":       "dokodemo-door",
+				"settings":       map[string]any{"network": "tcp", "followRedirect": true},
+				"sniffing":       map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
+				"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "redirect"}},
+			})
+		}
+		if !hasMixedIn {
+			inbounds = append(inbounds, map[string]any{
+				"tag":      "mixed-in",
+				"listen":   "0.0.0.0",
+				"port":     mixedPort,
+				"protocol": "mixed",
+				"settings": map[string]any{"auth": "noauth", "udp": true},
+				"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
+			})
+		}
+		if !hasDnsIn {
+			inbounds = append(inbounds, map[string]any{
+				"tag":            "dns-in",
+				"listen": tproxyListen,
+				"port":           1053,
+				"protocol":       "dokodemo-door",
+				"settings":       map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true},
+				"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
+			})
+		}
+		doc["inbounds"] = inbounds
 
 		hasDnsOut := false
-	for _, ob := range validObs {
-		if m, ok := ob.(map[string]any); ok {
-			if t, _ := m["tag"].(string); t == "dns-out" {
-				hasDnsOut = true
-			}
-		}
-	}
-	if !hasDnsOut {
-		validObs = append(validObs, map[string]any{
-			"tag":      "dns-out",
-			"protocol": "dns",
-			"streamSettings": map[string]any{
-				"sockopt": map[string]any{"mark": 666},
-			},
-		})
-	}
-	doc["outbounds"] = validObs
-
-	if _, ok := doc["api"]; !ok {
-		doc["api"] = map[string]any{
-			"tag":      "api",
-			"services": []string{"StatsService", "RoutingService"},
-		}
-	} else if apiMap, ok := doc["api"].(map[string]any); ok {
-		apiMap["services"] = []string{"StatsService", "RoutingService"}
-	}
-	if _, ok := doc["stats"]; !ok {
-		doc["stats"] = map[string]any{}
-	}
-
-	policy, _ := doc["policy"].(map[string]any)
-	if policy == nil {
-		policy = map[string]any{}
-		doc["policy"] = policy
-	}
-	sysPol, _ := policy["system"].(map[string]any)
-	if sysPol == nil {
-		sysPol = map[string]any{}
-		policy["system"] = sysPol
-	}
-	sysPol["statsOutboundUplink"] = true
-	sysPol["statsOutboundDownlink"] = true
-
-	dohDnsRule := map[string]any{
-		"type":       "field",
-		"inboundTag": []string{"dns-internal"},
-		"ip":         []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
-	}
-	applyGroupTarget(dohDnsRule, pChoice, pChoice, hasBalancer, firstProxy)
-
-	dnsRule := map[string]any{
-		"type":        "field",
-		"inboundTag":  []string{"dns-in"},
-		"port":        53,
-		"outboundTag": "dns-out",
-	}
-	apiRule := map[string]any{
-		"type":        "field",
-		"inboundTag":  []string{"api"},
-		"outboundTag": "api",
-	}
-
-	hasApiRule := false
-	for _, rItem := range rules {
-		if rm, ok := rItem.(map[string]any); ok {
-			if t, _ := rm["outboundTag"].(string); t == "api" {
-				hasApiRule = true
-			}
-		}
-	}
-	if !hasApiRule {
-		rules = append([]any{apiRule, dohDnsRule, dnsRule}, rules...)
-	} else {
-		rules = append([]any{dohDnsRule, dnsRule}, rules...)
-	}
-
-	var cleanRules []any
-	for _, rItem := range rules {
-		rm, ok := rItem.(map[string]any)
-		if !ok {
-			continue
-		}
-		ot, _ := rm["outboundTag"].(string)
-		bt, _ := rm["balancerTag"].(string)
-		if ot == "" && bt == "" {
-			if hasBalancer {
-				rm["balancerTag"] = "balancer-auto"
-			} else if firstProxy != "" {
-				rm["outboundTag"] = firstProxy
-			} else {
-				rm["outboundTag"] = "direct"
-			}
-		}
-		cleanRules = append(cleanRules, rm)
-	}
-
-	hasDefaultRule := false
-	for _, rItem := range cleanRules {
-		if rm, ok := rItem.(map[string]any); ok {
-			netw, _ := rm["network"].(string)
-			portStr, _ := rm["port"].(string)
-			if netw == "tcp,udp" || portStr == "0-65535" {
-				hasDefaultRule = true
-			}
-		}
-	}
-	if !hasDefaultRule && (hasBalancer || firstProxy != "") {
-		idRule := map[string]any{
-			"type":   "field",
-			"domain": []string{"geosite:geolocation-id"},
-		}
-		applyGroupTarget(idRule, rChoice, pChoice, hasBalancer, firstProxy)
-
-		defRule := map[string]any{
-			"type":    "field",
-			"network": "tcp,udp",
-		}
-		applyGroupTarget(defRule, pChoice, pChoice, hasBalancer, firstProxy)
-
-		cleanRules = append(cleanRules, idRule, defRule)
-	}
-	routing["rules"] = cleanRules
-
-	delete(doc, "fakedns")
-	if inbs, ok := doc["inbounds"].([]any); ok {
-		for _, item := range inbs {
-			if m, ok := item.(map[string]any); ok {
-				if sn, ok := m["sniffing"].(map[string]any); ok {
-					sn["enabled"] = true
-					sn["destOverride"] = []string{"http", "tls", "quic"}
+		for _, ob := range validObs {
+			if m, ok := ob.(map[string]any); ok {
+				if t, _ := m["tag"].(string); t == "dns-out" {
+					hasDnsOut = true
 				}
 			}
 		}
-	}
+		if !hasDnsOut {
+			validObs = append(validObs, map[string]any{
+				"tag":      "dns-out",
+				"protocol": "dns",
+				"streamSettings": map[string]any{
+				"sockopt": map[string]any{"mark": 666},
+				},
+			})
+		}
+		doc["outbounds"] = validObs
 
-	delete(doc, "route")
-	delete(doc, "experimental")
-	delete(doc, "http_clients")
-	doc["log"] = map[string]any{
-		"access":   "/tmp/.xbox-xr-rt/access.log",
-		"error":    "/tmp/.xbox-xr-rt/error.log",
-		"loglevel": "warning",
-	}
+		if _, ok := doc["api"]; !ok {
+			doc["api"] = map[string]any{
+				"tag":      "api",
+				"services": []string{"StatsService", "RoutingService"},
+			}
+		} else if apiMap, ok := doc["api"].(map[string]any); ok {
+			apiMap["services"] = []string{"StatsService", "RoutingService"}
+		}
+		if _, ok := doc["stats"]; !ok {
+			doc["stats"] = map[string]any{}
+		}
 
-	encoded, err := json.MarshalIndent(doc, "", "  ")
-	if err != nil {
-		return origPath, obsList, pChoice, parsedRules, hasGames
+		policy, _ := doc["policy"].(map[string]any)
+		if policy == nil {
+			policy = map[string]any{}
+			doc["policy"] = policy
+		}
+		sysPol, _ := policy["system"].(map[string]any)
+		if sysPol == nil {
+			sysPol = map[string]any{}
+			policy["system"] = sysPol
+		}
+		sysPol["statsOutboundUplink"] = true
+		sysPol["statsOutboundDownlink"] = true
+
+		dohDnsRule := map[string]any{
+			"type":       "field",
+			"inboundTag": []string{"dns-internal"},
+			"ip":         []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
+		}
+		applyGroupTarget(dohDnsRule, pChoice, pChoice, hasBalancer, firstProxy)
+
+		dnsRule := map[string]any{
+			"type":        "field",
+			"inboundTag":  []string{"dns-in"},
+			"port":        53,
+			"outboundTag": "dns-out",
+		}
+		apiRule := map[string]any{
+			"type":        "field",
+			"inboundTag":  []string{"api"},
+			"outboundTag": "api",
+		}
+
+		hasApiRule := false
+		for _, rItem := range rules {
+			if rm, ok := rItem.(map[string]any); ok {
+				if t, _ := rm["outboundTag"].(string); t == "api" {
+					hasApiRule = true
+				}
+			}
+		}
+		if !hasApiRule {
+			rules = append([]any{apiRule, dohDnsRule, dnsRule}, rules...)
+		} else {
+			rules = append([]any{dohDnsRule, dnsRule}, rules...)
+		}
+
+		var cleanRules []any
+		for _, rItem := range rules {
+			rm, ok := rItem.(map[string]any)
+			if !ok {
+				continue
+			}
+			ot, _ := rm["outboundTag"].(string)
+			bt, _ := rm["balancerTag"].(string)
+			if ot == "" && bt == "" {
+				if hasBalancer {
+					rm["balancerTag"] = "balancer-auto"
+				} else if firstProxy != "" {
+					rm["outboundTag"] = firstProxy
+				} else {
+					rm["outboundTag"] = "direct"
+				}
+			}
+			cleanRules = append(cleanRules, rm)
+		}
+
+		hasDefaultRule := false
+		for _, rItem := range cleanRules {
+			if rm, ok := rItem.(map[string]any); ok {
+				netw, _ := rm["network"].(string)
+				portStr, _ := rm["port"].(string)
+				if netw == "tcp,udp" || portStr == "0-65535" {
+					hasDefaultRule = true
+				}
+			}
+		}
+		if !hasDefaultRule && (hasBalancer || firstProxy != "") {
+			idRule := map[string]any{
+				"type":   "field",
+				"domain": []string{"geosite:geolocation-id"},
+			}
+			applyGroupTarget(idRule, rChoice, pChoice, hasBalancer, firstProxy)
+
+			defRule := map[string]any{
+				"type":    "field",
+				"network": "tcp,udp",
+			}
+			applyGroupTarget(defRule, pChoice, pChoice, hasBalancer, firstProxy)
+
+			cleanRules = append(cleanRules, idRule, defRule)
+		}
+		routing["rules"] = cleanRules
+
+		delete(doc, "fakedns")
+		if inbs, ok := doc["inbounds"].([]any); ok {
+			for _, item := range inbs {
+				if m, ok := item.(map[string]any); ok {
+					if sn, ok := m["sniffing"].(map[string]any); ok {
+						sn["enabled"] = true
+						sn["destOverride"] = []string{"http", "tls", "quic"}
+					}
+				}
+			}
+		}
+
+		delete(doc, "route")
+		delete(doc, "experimental")
+		delete(doc, "http_clients")
+		doc["log"] = map[string]any{
+			"access":   "/tmp/.xbox-xr-rt/access.log",
+			"error":    "/tmp/.xbox-xr-rt/error.log",
+			"loglevel": "warning",
+		}
+
+		encoded, err := json.MarshalIndent(doc, "", "  ")
+		if err != nil {
+			return origPath, obsList, pChoice, parsedRules, hasGames
+		}
+		_ = os.WriteFile(outPath, encoded, 0644)
+		return outPath, obsList, pChoice, parsedRules, hasGames
 	}
-	_ = os.WriteFile(outPath, encoded, 0644)
-	return outPath, obsList, pChoice, parsedRules, hasGames
 }
