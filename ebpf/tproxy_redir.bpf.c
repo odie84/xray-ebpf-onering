@@ -110,24 +110,12 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
         if (tcph->dest == bpf_htons(53) && cfg->dns_port > 0) {
             target_port = cfg->dns_port;
         }
-        tuple.ipv4.saddr = iph->saddr;
-        tuple.ipv4.daddr = 0;
-        tuple.ipv4.sport = tcph->source;
+        tuple.ipv4.saddr = 0;
+        tuple.ipv4.daddr = bpf_htonl(0x7f000001);
+        tuple.ipv4.sport = 0;
         tuple.ipv4.dport = bpf_htons(target_port);
 
         struct bpf_sock *sk = bpf_skc_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
-        if (!sk) {
-            tuple.ipv4.daddr = bpf_htonl(0x7f000001);
-            sk = bpf_skc_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
-        }
-        if (!sk) {
-            struct bpf_sock_tuple tuple6 = {};
-            tuple6.ipv6.saddr[2] = bpf_htonl(0x0000ffff);
-            tuple6.ipv6.saddr[3] = iph->saddr;
-            tuple6.ipv6.sport = tcph->source;
-            tuple6.ipv6.dport = bpf_htons(target_port);
-            sk = bpf_skc_lookup_tcp(skb, &tuple6, sizeof(tuple6.ipv6), BPF_F_CURRENT_NETNS, 0);
-        }
         if (sk) {
             if (sk->state != BPF_TCP_LISTEN) {
                 bpf_sk_release(sk);
@@ -147,24 +135,12 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
         if (udph->dest == bpf_htons(53) && cfg->dns_port > 0) {
             target_port = cfg->dns_port;
         }
-        tuple.ipv4.saddr = iph->saddr;
-        tuple.ipv4.daddr = 0;
-        tuple.ipv4.sport = udph->source;
+        tuple.ipv4.saddr = 0;
+        tuple.ipv4.daddr = bpf_htonl(0x7f000001);
+        tuple.ipv4.sport = 0;
         tuple.ipv4.dport = bpf_htons(target_port);
 
         struct bpf_sock *sk = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
-        if (!sk) {
-            tuple.ipv4.daddr = bpf_htonl(0x7f000001);
-            sk = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
-        }
-        if (!sk) {
-            struct bpf_sock_tuple tuple6 = {};
-            tuple6.ipv6.saddr[2] = bpf_htonl(0x0000ffff);
-            tuple6.ipv6.saddr[3] = iph->saddr;
-            tuple6.ipv6.sport = udph->source;
-            tuple6.ipv6.dport = bpf_htons(target_port);
-            sk = bpf_sk_lookup_udp(skb, &tuple6, sizeof(tuple6.ipv6), BPF_F_CURRENT_NETNS, 0);
-        }
         if (sk) {
             bpf_skb_change_type(skb, PACKET_HOST);
             skb->mark = cfg->tproxy_mark;
