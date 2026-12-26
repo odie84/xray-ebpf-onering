@@ -790,7 +790,27 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	} else {
 		rules = append([]any{dohDnsRule, dnsRule}, rules...)
 	}
-	routing["rules"] = rules
+
+	var cleanRules []any
+	for _, rItem := range rules {
+		rm, ok := rItem.(map[string]any)
+		if !ok {
+			continue
+		}
+		ot, _ := rm["outboundTag"].(string)
+		bt, _ := rm["balancerTag"].(string)
+		if ot == "" && bt == "" {
+			if hasBalancer {
+				rm["balancerTag"] = "balancer-auto"
+			} else if firstProxy != "" {
+				rm["outboundTag"] = firstProxy
+			} else {
+				rm["outboundTag"] = "direct"
+			}
+		}
+		cleanRules = append(cleanRules, rm)
+	}
+	routing["rules"] = cleanRules
 	
 	delete(doc, "fakedns")
 	if inbs, ok := doc["inbounds"].([]any); ok {
