@@ -318,18 +318,30 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		injectMark666(m)
 
 		if stream, ok := m["streamSettings"].(map[string]any); ok {
-			if ws, ok := stream["wsSettings"].(map[string]any); ok {
-				if hdrs, ok := ws["headers"].(map[string]any); ok {
-					for hk, hv := range hdrs {
-						if strings.EqualFold(hk, "Host") {
-							if hs, ok := hv.(string); ok && hs != "" {
-								ws["host"] = hs
+			if netName, _ := stream["network"].(string); netName == "splithttp" {
+				stream["network"] = "xhttp"
+			}
+			if sh, ok := stream["splithttpSettings"].(map[string]any); ok {
+				if _, exists := stream["xhttpSettings"]; !exists {
+					stream["xhttpSettings"] = sh
+				}
+				delete(stream, "splithttpSettings")
+			}
+
+			for _, key := range []string{"wsSettings", "httpupgradeSettings", "xhttpSettings"} {
+				if tr, ok := stream[key].(map[string]any); ok {
+					if hdrs, ok := tr["headers"].(map[string]any); ok {
+						for hk, hv := range hdrs {
+							if strings.EqualFold(hk, "Host") {
+								if hs, ok := hv.(string); ok && hs != "" {
+									tr["host"] = hs
+								}
+								delete(hdrs, hk)
 							}
-							delete(hdrs, hk)
 						}
-					}
-					if len(hdrs) == 0 {
-						delete(ws, "headers")
+						if len(hdrs) == 0 {
+							delete(tr, "headers")
+						}
 					}
 				}
 			}
