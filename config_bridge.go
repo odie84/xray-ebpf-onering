@@ -781,41 +781,41 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			if t == "tproxy-in" || int(p) == tproxyPort {
 				hasTproxyIn = true
 				m["protocol"] = "dokodemo-door"
+				m["listen"] = "0.0.0.0"
 				m["port"] = tproxyPort
 				if m["settings"] == nil {
 					m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
 				}
-				delete(m, "listen")
 				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
 			}
 			if t == "redir-in" || int(p) == redirPort {
 				hasRedirIn = true
 				m["protocol"] = "dokodemo-door"
+				m["listen"] = "0.0.0.0"
 				m["port"] = redirPort
 				if m["settings"] == nil {
 					m["settings"] = map[string]any{"network": "tcp", "followRedirect": true}
 				}
-				delete(m, "listen")
 				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "redirect"}}
 			}
 			if t == "dns-in" || int(p) == 1053 {
 				hasDnsIn = true
 				m["protocol"] = "dokodemo-door"
+				m["listen"] = "0.0.0.0"
 				m["port"] = 1053
 				if m["settings"] == nil {
 					m["settings"] = map[string]any{"address": wanDNS, "port": 53, "network": "tcp,udp"}
 				}
-				delete(m, "listen")
 				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
 			}
 			if t == "mixed-in" || int(p) == mixedPort {
 				hasMixedIn = true
 				m["protocol"] = "mixed"
+				m["listen"] = "0.0.0.0"
 				m["port"] = mixedPort
 				if m["settings"] == nil {
 					m["settings"] = map[string]any{"auth": "noauth", "udp": true}
 				}
-				delete(m, "listen")
 			}
 		}
 	}
