@@ -412,8 +412,10 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 						"serverName":    sni,
 						"allowInsecure": insec,
 					}
-					if alpn, ok := tlsMap["alpn"]; ok {
+					if alpn, ok := tlsMap["alpn"]; ok && alpn != nil {
 						tlsCfg["alpn"] = alpn
+					} else {
+						tlsCfg["alpn"] = []string{"h2", "http/1.1"}
 					}
 					if utls, ok := tlsMap["utls"].(map[string]any); ok {
 						if fp, ok := utls["fingerprint"].(string); ok && fp != "" {
@@ -446,7 +448,16 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 					stream["httpupgradeSettings"] = map[string]any{"path": pathStr, "host": hostStr}
 				case "xhttp", "splithttp":
 					stream["network"] = "xhttp"
-					stream["xhttpSettings"] = map[string]any{"path": pathStr, "host": hostStr}
+					xhttpCfg := map[string]any{"path": pathStr, "host": hostStr}
+					if modeStr, ok := trMap["mode"].(string); ok && modeStr != "" {
+						xhttpCfg["mode"] = modeStr
+					} else {
+						xhttpCfg["mode"] = "auto"
+					}
+					if extraVal, ok := trMap["extra"]; ok && extraVal != nil {
+						xhttpCfg["extra"] = extraVal
+					}
+					stream["xhttpSettings"] = xhttpCfg
 				case "grpc":
 					sn, _ := trMap["service_name"].(string)
 					stream["network"] = "grpc"
@@ -454,11 +465,10 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				}
 			}
 			m["streamSettings"] = stream
-			for _, k := range []string{"server", "server_port", "uuid", "password", "tls", "transport", "flow", "packet_encoding", "multiplex", "domain_strategy"} {
+			for _, k := range []string{"server", "server_port", "uuid", "password", "tls", "transport", "flow", "packet_encoding", "multiplex", "domain_strategy", "domain_resolver", "routing_mark"} {
 				delete(m, k)
 			}
 		}
-
 		injectMark666(m)
 
 		if stream, ok := m["streamSettings"].(map[string]any); ok {
