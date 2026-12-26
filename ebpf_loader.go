@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com"
 	"github.com"
@@ -69,10 +70,12 @@ table inet xbox_ebpf {
 	_ = cmd.Run()
 }
 
-
 func cleanupEbpfPolicyRouting() {
+	_ = exec.Command("ip", "rule", "del", "pref", "90").Run()
+	_ = exec.Command("ip", "rule", "del", "pref", "91").Run()
 	_ = exec.Command("ip", "rule", "del", "fwmark", "0x1000000", "lookup", "2024").Run()
 	_ = exec.Command("ip", "route", "flush", "table", "2024").Run()
+	_ = exec.Command("nft", "delete", "table", "inet", "xbox_ebpf").Run()
 }
 
 func syncBypassPids() {
