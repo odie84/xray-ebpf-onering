@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"os/exec"
 
 	routerCmd "github.com"
 	statsCmd "github.com"
