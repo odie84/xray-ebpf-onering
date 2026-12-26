@@ -56,7 +56,7 @@ func pushLog(lvl, msg string) {
 		return
 	}
 	logMu.Lock()
-	logRing = append(logRing, LogEntry{Type: lvl, Payload: msg})
+	logRing = append(logRing, msg})
 	if len(logRing) > 120 {
 		logRing = logRing[len(logRing)-120:]
 	}
