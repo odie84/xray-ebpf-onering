@@ -42,6 +42,9 @@ var (
 
 	delayMu  sync.RWMutex
 	delayMap = map[string]int{}
+	trafficMu sync.Mutex
+	totalUp   int64
+	totalDown int64
 )
 
 func pushLogLine(msg string) {
@@ -170,6 +173,12 @@ func queryXrayTrafficStats() (int64, int64) {
 			down += st.Value
 		}
 	}
+	if up > 0 || down > 0 {
+		trafficMu.Lock()
+		totalUp += up
+		totalDown += down
+		trafficMu.Unlock()
+	}
 	return up, down
 }
 
@@ -192,7 +201,7 @@ func probeOutboundDelay(ob OutboundInfo, testURL string) int {
 	}
 
 	start := time.Now()
-	conn, err := dialer.Dial("tcp", net.JoinHostPort(ob.Address, strconv.Itoa(ob.Port)))
+	conn, err := dialer.Dial("tcp4", net.JoinHostPort(ob.Address, strconv.Itoa(ob.Port)))
 	if err != nil {
 		return 0
 	}
@@ -421,9 +430,14 @@ func startYacdBridge(xrayArgs []string) {
 			if snap == nil {
 				snap = []YacdConn{}
 			}
+			trafficMu.Lock()
+			tDown := totalDown
+			tUp := totalUp
+			trafficMu.Unlock()
+
 			writeJSON(w, http.StatusOK, map[string]any{
-				"downloadTotal": 0,
-				"uploadTotal":   0,
+				"downloadTotal": tDown,
+				"uploadTotal":   tUp,
 				"connections":   snap,
 			})
 
