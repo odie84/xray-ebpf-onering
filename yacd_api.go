@@ -218,6 +218,40 @@ func probeOutboundDelay(ob OutboundInfo, testURL string) int {
 	return ms
 }
 
+func startAutoPingLoop() {
+	runProbeAll := func() {
+		cfgMu.RLock()
+		obs := make([]OutboundInfo, len(outboundList))
+		copy(obs, outboundList)
+		cfgMu.RUnlock()
+
+		var wg sync.WaitGroup
+		for _, ob := range obs {
+			wg.Add(1)
+			go func(o OutboundInfo) {
+				defer wg.Done()
+				ms := probeOutboundDelay(o, "")
+				delayMu.Lock()
+				if ms > 0 {
+					delayMap[o.Tag] = ms
+				} else {
+					delete(delayMap, o.Tag)
+				}
+				delayMu.Unlock()
+			}(ob)
+		}
+		wg.Wait()
+	}
+
+	time.Sleep(1500 * time.Millisecond)
+	runProbeAll()
+
+	ticker := time.NewTicker(45 * time.Second)
+	for range ticker.C {
+		runProbeAll()
+	}
+}
+
 func startYacdBridge(xrayArgs []string) {
 	rtCfg, obs, sel, rules, hasGm := buildRuntimeConfig(origCfgPath, "")
 
@@ -233,6 +267,7 @@ func startYacdBridge(xrayArgs []string) {
 	syncBypassPids()
 	time.AfterFunc(800*time.Millisecond, syncBypassPids)
 	go tailAccessLog("/tmp/.xbox-xr-rt/access.log")
+	go startAutoPingLoop()
 
 	mux := http.NewServeMux()
 	uiDir := "/etc/xbox/mihomo/ui"
@@ -529,6 +564,17 @@ func startYacdBridge(xrayArgs []string) {
 				"udp":     true,
 				"now":     pNow,
 				"all":     proxyAll,
+				"history": []any{},
+			}
+
+			globalAll := append([]string{"Proxy", "AUTO"}, nodeNames...)
+			globalAll = append(globalAll, "DIRECT")
+			proxiesMap["GLOBAL"] = map[string]any{
+				"name":    "GLOBAL",
+				"type":    "Selector",
+				"udp":     true,
+				"now":     pNow,
+				"all":     globalAll,
 				"history": []any{},
 			}
 
