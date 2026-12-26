@@ -594,6 +594,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	netMode := "tproxy"
+			_ = netMode
 	redirPort := 9797
 	tproxyPort := 9898
 	mixedPort := 7890
