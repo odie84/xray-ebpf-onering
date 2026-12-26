@@ -202,6 +202,59 @@ func parseAccessLine(line string) {
 	connMu.Unlock()
 }
 
+func applyGroupTarget(rm map[string]any, choice string, proxyChoice string, hasBalancer bool, firstProxy string) string {
+	effective := choice
+	if effective == "" || effective == "Proxy" || effective == "PROXY" {
+		effective = proxyChoice
+	}
+	if effective == "" {
+		if hasBalancer {
+			effective = "AUTO"
+		} else {
+			effective = firstProxy
+		}
+	}
+
+	switch effective {
+	case "AUTO", "URL-Test", "proxy-balancer":
+		if hasBalancer {
+			delete(rm, "outboundTag")
+			rm["balancerTag"] = "balancer-auto"
+			return "AUTO"
+		}
+		delete(rm, "balancerTag")
+		rm["outboundTag"] = firstProxy
+		return firstProxy
+	case "DIRECT":
+		delete(rm, "balancerTag")
+		rm["outboundTag"] = "direct"
+		return "direct"
+	case "REJECT":
+		delete(rm, "balancerTag")
+		rm["outboundTag"] = "block"
+		return "block"
+	default:
+		delete(rm, "balancerTag")
+		rm["outboundTag"] = effective
+		return effective
+	}
+}
+
+func injectMark666(m map[string]any) {
+	stream, _ := m["streamSettings"].(map[string]any)
+	if stream == nil {
+		stream = map[string]any{}
+		m["streamSettings"] = stream
+	}
+	sockopt, _ := stream["sockopt"].(map[string]any)
+	if sockopt == nil {
+		sockopt = map[string]any{}
+		stream["sockopt"] = sockopt
+	}
+	sockopt["mark"] = 666
+	sockopt["domainStrategy"] = "UseIPv4"
+}
+
 func classifyRuleGroup(rm map[string]any) string {
 	if doms, ok := rm["domain"].([]any); ok {
 		for _, d := range doms {
