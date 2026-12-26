@@ -368,8 +368,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 					"id":         uuidStr,
 					"encryption": "none",
 				}
-			} 
-			else if proto == "trojan" {
+			}	else if proto == "trojan" {
 				m["settings"] = map[string]any{
 					"servers": []any{
 						map[string]any{"address": srv, "port": srvPort, "password": pwdStr},
@@ -643,7 +642,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	rules, _ := routing["rules"].([]any)
 	var parsedRules []YacdRule
 	hasGames := false
-
 	for _, rItem := range rules {
 		rm, ok := rItem.(map[string]any)
 		if !ok {
@@ -681,7 +679,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 					target = applyGroupTarget(rm, pChoice, pChoice, hasBalancer, firstProxy)
 			}
 		}
-	}
+	
 
 		netMode := "tproxy"
 			_ = netMode
@@ -914,7 +912,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 
 		var cleanRules []any
-
 		for _, rItem := range rules {
 			rm, ok := rItem.(map[string]any)
 			if !ok {
@@ -995,4 +992,5 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 		_ = os.WriteFile(outPath, encoded, 0644)
 		return outPath, obsList, pChoice, parsedRules, hasGames
+	}
 }
