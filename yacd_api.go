@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -15,7 +16,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"net/url"
 
 	routerCmd "github.com"
 	statsCmd "github.com"
@@ -38,6 +38,7 @@ var (
 	regionNow string
 	googleNow string
 	gamesNow  string
+	globalNow = "Proxy"
 
 	delayMu  sync.RWMutex
 	delayMap = map[string]int{}
@@ -241,17 +242,6 @@ func startAutoPingLoop() {
 }
 
 func startYacdBridge(xrayArgs []string) {
-	rtCfg, obs, sel, rules, hasGm := buildRuntimeConfig(origCfgPath, "")
-
-	cfgMu.Lock()
-	runCfgPath = rtCfg
-	outboundList = obs
-	selectedTag = sel
-	yacdRules = rules
-	hasGamesRule = hasGm
-	cfgMu.Unlock()
-
-	_ = startManagedXray(xrayArgs, rtCfg)
 	syncBypassPids()
 	time.AfterFunc(800*time.Millisecond, syncBypassPids)
 	go tailAccessLog("/tmp/.xbox-xr-rt/access.log")
@@ -387,7 +377,7 @@ func startYacdBridge(xrayArgs []string) {
 			if !ok {
 				return
 			}
-						logMu.Lock()
+			logMu.Lock()
 			initLogs := make([]string, len(logRing))
 			copy(initLogs, logRing)
 			lastIdx := len(logRing)
@@ -416,7 +406,7 @@ func startYacdBridge(xrayArgs []string) {
 					logMu.Unlock()
 				}
 			}
-			
+
 		case p == "/connections":
 			if r.Method == http.MethodDelete {
 				connMu.Lock()
@@ -530,6 +520,7 @@ func startYacdBridge(xrayArgs []string) {
 			rNow := regionNow
 			gNow := googleNow
 			gmNow := gamesNow
+			glNow := globalNow
 			groupMu.Unlock()
 
 			autoHist := []any{}
@@ -556,14 +547,14 @@ func startYacdBridge(xrayArgs []string) {
 				"history": []any{},
 			}
 
-			globalAll := append([]string{"Proxy", "AUTO"}, nodeNames...)
-			globalAll = append(globalAll, "DIRECT")
+			gAll := append([]string{"Proxy", "AUTO"}, nodeNames...)
+			gAll = append(gAll, "DIRECT")
 			proxiesMap["GLOBAL"] = map[string]any{
 				"name":    "GLOBAL",
 				"type":    "Selector",
 				"udp":     true,
-				"now":     pNow,
-				"all":     globalAll,
+				"now":     glNow,
+				"all":     gAll,
 				"history": []any{},
 			}
 
@@ -599,7 +590,7 @@ func startYacdBridge(xrayArgs []string) {
 
 			writeJSON(w, http.StatusOK, map[string]any{"proxies": proxiesMap})
 
-				case strings.HasPrefix(p, "/group/") && strings.HasSuffix(p, "/delay"):
+		case strings.HasPrefix(p, "/group/") && strings.HasSuffix(p, "/delay"):
 			testURL := r.URL.Query().Get("url")
 			cfgMu.RLock()
 			obs := make([]OutboundInfo, len(outboundList))
@@ -681,6 +672,41 @@ func startYacdBridge(xrayArgs []string) {
 				}
 				return
 			}
+
+			if r.Method == http.MethodPut {
+				var body struct {
+					Name string `json:"name"`
+				}
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				if body.Name != "" {
+					groupMu.Lock()
+					switch rest {
+					case "GLOBAL":
+						globalNow = body.Name
+						if body.Name != "Proxy" {
+							proxyNow = body.Name
+						}
+					case "Region":
+						regionNow = body.Name
+					case "Google":
+						googleNow = body.Name
+					case "Games":
+						gamesNow = body.Name
+					default:
+						proxyNow = body.Name
+						globalNow = "Proxy"
+					}
+					pCur := proxyNow
+					groupMu.Unlock()
+
+					go syncXrayLive(pCur, xrayArgs)
+				}
+				writeCORS(w)
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+
+			writeJSON(w, http.StatusOK, map[string]any{"name": rest})
 
 		default:
 			fp := filepath.Join(uiDir, filepath.Clean(p))
