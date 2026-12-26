@@ -745,6 +745,12 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		mixedPort = 7890
 	}
 
+	isEbpf := strings.Contains(strings.ToLower(filepath.Base(os.Args[0])), "ebpf") || os.Getenv("XRAY_EBPF") == "1"
+	tproxyListen := "0.0.0.0"
+	if isEbpf {
+		tproxyListen = "127.0.0.1"
+	}
+
 	inbounds, _ := doc["inbounds"].([]any)
 	hasApiIn := false
 	hasTproxyIn := false
