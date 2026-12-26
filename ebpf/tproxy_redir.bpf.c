@@ -104,50 +104,27 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     __u16 target_port = cfg->tproxy_port;
 
     void *l4 = (void *)iph + (iph->ihl * 4);
-        if (iph->protocol == IPPROTO_TCP) {
+    if (iph->protocol == IPPROTO_TCP) {
         struct tcphdr *tcph = l4;
         if ((void *)(tcph + 1) > data_end) return TC_ACT_OK;
-        if (tcph->dest == bpf_htons(53) && cfg->dns_port > 0) {
-            target_port = cfg->dns_port;
-        }
-        tuple.ipv4.saddr = 0;
-        tuple.ipv4.daddr = bpf_htonl(0x7f000001);
-        tuple.ipv4.sport = 0;
-        tuple.ipv4.dport = bpf_htons(target_port);
-
-        struct bpf_sock *sk = bpf_skc_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
-        if (sk) {
-            if (sk->state != BPF_TCP_LISTEN) {
-                bpf_sk_release(sk);
-                return TC_ACT_OK;
-            }
-            bpf_skb_change_type(skb, PACKET_HOST);
+        if (tcph->dest == bpf_htons(53)) {
+            skb->mark = cfg->tproxy_mark + 1;
+        } else {
             skb->mark = cfg->tproxy_mark;
-            long ret = bpf_sk_assign(skb, sk, 0);
-            bpf_sk_release(sk);
-            if (ret == 0) return TC_ACT_OK;
         }
+        bpf_skb_change_type(skb, PACKET_HOST);
+        return bpf_redirect(1, BPF_F_INGRESS);
     } else if (iph->protocol == IPPROTO_UDP) {
         struct udphdr *udph = l4;
         if ((void *)(udph + 1) > data_end) return TC_ACT_OK;
         if (udph->dest == bpf_htons(443)) return TC_ACT_SHOT;
-
-        if (udph->dest == bpf_htons(53) && cfg->dns_port > 0) {
-            target_port = cfg->dns_port;
-        }
-        tuple.ipv4.saddr = 0;
-        tuple.ipv4.daddr = bpf_htonl(0x7f000001);
-        tuple.ipv4.sport = 0;
-        tuple.ipv4.dport = bpf_htons(target_port);
-
-        struct bpf_sock *sk = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
-        if (sk) {
-            bpf_skb_change_type(skb, PACKET_HOST);
+        if (udph->dest == bpf_htons(53)) {
+            skb->mark = cfg->tproxy_mark + 1;
+        } else {
             skb->mark = cfg->tproxy_mark;
-            long ret = bpf_sk_assign(skb, sk, 0);
-            bpf_sk_release(sk);
-            if (ret == 0) return TC_ACT_OK;
         }
+        bpf_skb_change_type(skb, PACKET_HOST);
+        return bpf_redirect(1, BPF_F_INGRESS);
     }
     return TC_ACT_OK;
 }
