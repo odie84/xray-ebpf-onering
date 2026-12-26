@@ -298,6 +298,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	domainSet := map[string]bool{}
 	var firstProxy string
 
+	var validObs []any
 	rawObs, _ := doc["outbounds"].([]any)
 	for _, item := range rawObs {
 		m, ok := item.(map[string]any)
@@ -309,6 +310,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		if tag == "" || proto == "" {
 			continue
 		}
+		validObs = append(validObs, m)
+
 		if proto == "freedom" || proto == "blackhole" || proto == "dns" || tag == "api" || tag == "direct" || tag == "block" || tag == "dns-out" {
 			if tag == "direct" || tag == "dns-out" || proto == "freedom" || proto == "dns" {
 				injectMark666(m)
@@ -754,7 +757,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	doc["inbounds"] = inbounds
 
 	hasDnsOut := false
-	for _, ob := range rawObs {
+	for _, ob := range validObs {
 		if m, ok := ob.(map[string]any); ok {
 			if t, _ := m["tag"].(string); t == "dns-out" {
 				hasDnsOut = true
@@ -762,15 +765,15 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 	}
 	if !hasDnsOut {
-		rawObs = append(rawObs, map[string]any{
+		validObs = append(validObs, map[string]any{
 			"tag":      "dns-out",
 			"protocol": "dns",
 			"streamSettings": map[string]any{
 				"sockopt": map[string]any{"mark": 666},
 			},
 		})
-		doc["outbounds"] = rawObs
 	}
+	doc["outbounds"] = validObs
 
 	if _, ok := doc["api"]; !ok {
 		doc["api"] = map[string]any{
