@@ -948,9 +948,9 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 	}
 	if !hasApiRule {
-		rules = append([]any{apiRule, dohDnsRule, dnsRule}, rules...)
+		rules = append([]any{apiRule, directDnsRule, dohDnsRule, dnsRule}, rules...)
 	} else {
-		rules = append([]any{dohDnsRule, dnsRule}, rules...)
+		rules = append([]any{directDnsRule, dohDnsRule, dnsRule}, rules...)
 	}
 
 	var cleanRules []any
