@@ -979,6 +979,13 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			"loglevel": "warning",
 		}
 
+		if rtMap, ok := doc["routing"].(map[string]any); ok {
+			rList, _ := rtMap["rules"].([]any)
+			defRule := map[string]any{"type": "field", "network": "tcp,udp"}
+			applyGroupTarget(defRule, pChoice, pChoice, hasBalancer, firstProxy)
+			rtMap["rules"] = append(rList, defRule)
+		}
+
 		encoded, err := json.MarshalIndent(doc, "", "  ")
 		if err != nil {
 			return origPath, obsList, pChoice, parsedRules, hasGames
