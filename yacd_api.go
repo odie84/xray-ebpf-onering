@@ -257,6 +257,7 @@ func startYacdBridge(xrayArgs []string) {
 	time.AfterFunc(800*time.Millisecond, syncBypassPids)
 	go tailAccessLog("/tmp/.xbox-xr-rt/access.log")
 	go startAutoPingLoop()
+	go startStatsPoller()
 
 	mux := http.NewServeMux()
 	uiDir := "/etc/xbox/mihomo/ui"
@@ -340,6 +341,10 @@ func startYacdBridge(xrayArgs []string) {
 			})
 
 		case p == "/traffic":
+			if isWebSocketUpgrade(r) {
+				serveTrafficWS(w, r)
+				return
+			}
 			writeCORS(w)
 			w.Header().Set("Content-Type", "application/json")
 			flusher, ok := w.(http.Flusher)
@@ -348,7 +353,7 @@ func startYacdBridge(xrayArgs []string) {
 				return
 			}
 			for {
-				up, down := queryXrayTrafficStats()
+				up, down := getInstantSpeed()
 				payload, _ := json.Marshal(map[string]int64{"up": up, "down": down})
 				if _, err := fmt.Fprintf(w, "%s\n", payload); err != nil {
 					return
@@ -362,6 +367,10 @@ func startYacdBridge(xrayArgs []string) {
 			}
 
 		case p == "/memory":
+			if isWebSocketUpgrade(r) {
+				serveMemoryWS(w, r)
+				return
+			}
 			writeCORS(w)
 			w.Header().Set("Content-Type", "application/json")
 			flusher, ok := w.(http.Flusher)
@@ -382,6 +391,10 @@ func startYacdBridge(xrayArgs []string) {
 			}
 
 		case p == "/logs":
+			if isWebSocketUpgrade(r) {
+				serveLogsWS(w, r)
+				return
+			}
 			writeCORS(w)
 			w.Header().Set("Content-Type", "application/json")
 			flusher, ok := w.(http.Flusher)
@@ -419,6 +432,10 @@ func startYacdBridge(xrayArgs []string) {
 			}
 
 		case p == "/connections":
+			if isWebSocketUpgrade(r) {
+				serveConnectionsWS(w, r)
+				return
+			}
 			if r.Method == http.MethodDelete {
 				connMu.Lock()
 				recentConn = nil
@@ -427,23 +444,7 @@ func startYacdBridge(xrayArgs []string) {
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
-			connMu.Lock()
-			snap := make([]YacdConn, len(recentConn))
-			copy(snap, recentConn)
-			connMu.Unlock()
-			if snap == nil {
-				snap = []YacdConn{}
-			}
-			trafficMu.Lock()
-			tDown := totalDown
-			tUp := totalUp
-			trafficMu.Unlock()
-
-			writeJSON(w, http.StatusOK, map[string]any{
-				"downloadTotal": tDown,
-				"uploadTotal":   tUp,
-				"connections":   snap,
-			})
+			writeJSON(w, http.StatusOK, buildConnectionsPayload())
 
 		case strings.HasPrefix(p, "/connections/"):
 			id := strings.TrimPrefix(p, "/connections/")
