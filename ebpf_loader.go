@@ -181,6 +181,30 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 		}
 	}
 
+	if prog := coll.Programs["cg_sendmsg4"]; prog != nil {
+		if l, err := link.AttachCgroup(link.CgroupOptions{
+			Path:    cgPath,
+			Attach:  ebpf.AttachCGroupUDP4Sendmsg,
+			Program: prog,
+		}); err == nil {
+			bpfLinks = append(bpfLinks, l)
+		}
+	}
+
+	go func() {
+		for {
+			time.Sleep(3 * time.Second)
+			bpfMu.RLock()
+			active := bpfColl != nil
+			bpfMu.RUnlock()
+			if !active {
+				return
+			}
+			setupEbpfPolicyRouting()
+			syncBypassPids()
+		}
+	}()
+
 	pushLogLine(fmt.Sprintf("Native eBPF attached on %s (TProxy:%d, DNS:%d)", lanIf, tproxyPort, dnsPort))
 	return nil
 }
