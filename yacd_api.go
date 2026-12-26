@@ -149,28 +149,6 @@ func syncXrayLive(newTag string, args []string) {
 	_ = startManagedXray(args, newCfg)
 }
 
-func restartXrayCoreOnly(cfgPath string) {
-	bin := "/tmp/.xbox-xr-rt/xray-core"
-	if _, err := os.Stat(bin); err != nil {
-		return
-	}
-	cmdMu.Lock()
-	if activeCmd != nil && activeCmd.Process != nil {
-		_ = activeCmd.Process.Kill()
-		_, _ = activeCmd.Process.Wait()
-	}
-	cmd := exec.Command(bin, "run", "-c", cfgPath)
-	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err == nil {
-		activeCmd = cmd
-		go func(c *exec.Cmd) {
-			_ = c.Wait()
-		}(cmd)
-	}
-	cmdMu.Unlock()
-}
-
 func queryXrayTrafficStats() (int64, int64) {
 	ctx, cancel := context.WithTimeout(context.Background(), 700*time.Millisecond)
 	defer cancel()
