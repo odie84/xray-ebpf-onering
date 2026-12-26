@@ -619,6 +619,15 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			}
 		}
 	}
+	if tproxyPort <= 0 {
+		tproxyPort = 9898
+	}
+	if redirPort <= 0 {
+		redirPort = 9797
+	}
+	if mixedPort <= 0 {
+		mixedPort = 7890
+	}
 
 	inbounds, _ := doc["inbounds"].([]any)
 	hasApiIn := false
