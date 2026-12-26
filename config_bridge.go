@@ -784,10 +784,10 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			if t == "api" {
 				hasApiIn = true
 			}
-						if t == "tproxy-in" || int(p) == tproxyPort {
+			if t == "tproxy-in" || int(p) == tproxyPort {
 				hasTproxyIn = true
 				m["protocol"] = "dokodemo-door"
-				m["listen"] = "127.0.0.1"
+				m["listen"] = tproxyListen
 				m["port"] = tproxyPort
 				m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
 				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
@@ -804,7 +804,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				hasDnsIn = true
 				m["tag"] = "dns-in"
 				m["protocol"] = "dokodemo-door"
-				m["listen"] = "127.0.0.1"
+				m["listen"] = tproxyListen
 				m["port"] = 1053
 				m["settings"] = map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true}
 				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
@@ -831,7 +831,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	if !hasTproxyIn {
 		inbounds = append(inbounds, map[string]any{
 			"tag":            "tproxy-in",
-			"listen":         "127.0.0.1",
+			"listen": tproxyListen,
 			"port":           tproxyPort,
 			"protocol":       "dokodemo-door",
 			"settings":       map[string]any{"network": "tcp,udp", "followRedirect": true},
@@ -863,7 +863,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	if !hasDnsIn {
 		inbounds = append(inbounds, map[string]any{
 			"tag":            "dns-in",
-			"listen":         "127.0.0.1",
+			"listen": tproxyListen,
 			"port":           1053,
 			"protocol":       "dokodemo-door",
 			"settings":       map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true},
