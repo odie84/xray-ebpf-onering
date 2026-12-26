@@ -241,11 +241,20 @@ func main() {
 	args := os.Args[1:]
 	origCfgPath = findConfigPath(args)
 
+	if origCfgPath != "" && hasTestFlag(args) {
+		convCfg, _, _, _, _ := buildRuntimeConfig(origCfgPath, "")
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "-c" || args[i] == "-config" {
+				args[i+1] = convCfg
+			}
+		}
+	}
+
 	if origCfgPath != "" && !hasTestFlag(args) {
 		cfgMu.Lock()
 		runCfgPath, outboundList, selectedTag, yacdRules, hasGamesRule = buildRuntimeConfig(origCfgPath, "")
 		cfgMu.Unlock()
-		startYacdBridge(args)
+		go startYacdBridge(args)
 
 		if err := startManagedXray(args, runCfgPath); err != nil {
 			fmt.Fprintln(os.Stderr, err)
