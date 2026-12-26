@@ -592,10 +592,26 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		})
 	}
 
+		netMode := "tproxy"
+	if rawIni, err := os.ReadFile("/etc/xbox/setting.ini"); err == nil {
+		for _, line := range strings.Split(string(rawIni), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "network_mode=") {
+				netMode = strings.ToLower(strings.Trim(strings.TrimPrefix(line, "network_mode="), `"' `))
+				break
+			}
+		}
+	}
+	sockTproxyMode := "tproxy"
+	if netMode == "redirect" {
+		sockTproxyMode = "redirect"
+	}
+
 	inbounds, _ := doc["inbounds"].([]any)
 	hasApiIn := false
 	hasTproxyIn := false
 	hasDnsIn := false
+	hasMixedIn := false
 	for _, inb := range inbounds {
 		if m, ok := inb.(map[string]any); ok {
 			t, _ := m["tag"].(string)
@@ -606,11 +622,15 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			if t == "tproxy-in" || int(p) == 9898 {
 				hasTproxyIn = true
 				delete(m, "listen")
+				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": sockTproxyMode}}
 			}
 			if t == "dns-in" || int(p) == 1053 {
 				hasDnsIn = true
 				delete(m, "listen")
 				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
+			}
+			if t == "mixed-in" || int(p) == 7890 {
+				hasMixedIn = true
 			}
 		}
 	}
@@ -630,7 +650,16 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			"protocol":       "dokodemo-door",
 			"settings":       map[string]any{"network": "tcp,udp", "followRedirect": true},
 			"sniffing":       map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
+			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": sockTproxyMode}},
+		})
+	}
+	if !hasMixedIn {
+		inbounds = append(inbounds, map[string]any{
+			"tag":      "mixed-in",
+			"port":     7890,
+			"protocol": "mixed",
+			"settings": map[string]any{"auth": "noauth", "udp": true},
+			"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
 		})
 	}
 	if !hasDnsIn {
