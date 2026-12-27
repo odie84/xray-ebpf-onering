@@ -260,7 +260,7 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
     }
 
     __u16 target_port = (ctx->user_port == bpf_htons(53)) ? cfg->dns_port : cfg->tproxy_port;
-    ctx->user_ip4 = cfg->lan_ip;
+    ctx->user_ip4 = bpf_htonl(0x7F000001); // 127.0.0.1
     ctx->user_port = bpf_htons(target_port);
     return 1;
 }
