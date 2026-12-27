@@ -582,7 +582,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	dnsServers := []any{
-		map[string]any{"address": "https://1.1.1" + ".1/dns-query"},
+		map[string]any{"address": "tls://1.1.1.1:853"},
 		map[string]any{"address": "https://dns.google" + "/dns-query"},
 		map[string]any{"address": "tcp://8.8.8.8:53"},
 	}
@@ -777,10 +777,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	tproxySettings := map[string]any{"network": "tcp,udp", "followRedirect": true}
 
 	if isEbpf {
-		ebpfLanIf, _, _ := readNativeEbpfParams()
-		lanIPStr := getInterfaceIPv4(ebpfLanIf).String()
-		tproxyListen = "0.0.0.0" // Dengarkan di 10.10.10.1 (LAN) sekaligus 127.0.0.1 (curl lokal router)
-		dnsListen = lanIPStr
+		tproxyListen = "0.0.0.0" // Dengarkan di 10.10.10.1 (LAN) sekaligus 127.0.0.1 (lokal router)
+		dnsListen = "0.0.0.0"    // Dengarkan di 127.0.0.1:1053 (dnsmasq) sekaligus 10.10.10.1:1053 (klien LAN)
 		dnsMode = "off"
 		tproxySockMode = "off"
 		// WAJIB followRedirect: false agar tidak memicu "loopback connection detected"
