@@ -811,13 +811,13 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			if t == "api" {
 				hasApiIn = true
 			}
-						if t == "tproxy-in" || int(p) == tproxyPort {
+			if t == "tproxy-in" || int(p) == tproxyPort {
 				hasTproxyIn = true
 				m["protocol"] = "dokodemo-door"
 				m["listen"] = tproxyListen
 				m["port"] = tproxyPort
 				m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
-				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
+				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": tproxySockMode}}
 			}
 			if t == "redir-in" || int(p) == redirPort {
 				hasRedirIn = true
