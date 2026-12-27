@@ -269,16 +269,16 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
 // 4. CGROUP SENDMSG4: Belokkan paket UDP lokal router ke lan_ip:tproxy_port
 SEC("cgroup/sendmsg4")
 int cg_sendmsg4(struct bpf_sock_addr *ctx) {
-    //__u32 pid = bpf_get_current_pid_tgid() >> 32;
-    //if (bpf_map_lookup_elem(&bypass_pid_map, &pid)) return 1;
-    //if (ctx->protocol != IPPROTO_UDP) return 1;
+    __u32 pid = bpf_get_current_pid_tgid() >> 32;
+    /if (bpf_map_lookup_elem(&bypass_pid_map, &pid)) return 1;
+    if (ctx->protocol != IPPROTO_UDP) return 1;
 
-    //__u32 idx = 0;
-    //struct config *cfg = bpf_map_lookup_elem(&cfg_map, &idx);
-    //if (!cfg || cfg->lan_ip == 0) return 1;
+    __u32 idx = 0;
+    struct config *cfg = bpf_map_lookup_elem(&cfg_map, &idx);
+    if (!cfg || cfg->lan_ip == 0) return 1;
 
-    //struct bpf_sock *sk = ctx->sk;
-    //if (sk && sk->mark == cfg->bypass_mark) return 1;
+    struct bpf_sock *sk = ctx->sk;
+    if (sk && sk->mark == cfg->bypass_mark) return 1;
 
     if (is_private_ipv4(ctx->user_ip4) || ctx->user_port == bpf_htons(53)) {
         return 1;
