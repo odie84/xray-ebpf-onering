@@ -19,6 +19,9 @@
 #ifndef BPF_F_CURRENT_NETNS
 #define BPF_F_CURRENT_NETNS (-1L)
 #endif
+#ifndef BPF_SK_LOOKUP_F_REPLACE
+#define BPF_SK_LOOKUP_F_REPLACE (1U << 0)
+#endif
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -99,37 +102,28 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
         tuple.ipv4.dport = dport;
         struct bpf_sock *sk_est = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
         if (sk_est) {
-            long ret = bpf_sk_assign(skb, sk_est, 0);
+            bpf_sk_assign(skb, sk_est, BPF_SK_LOOKUP_F_REPLACE);
             bpf_sk_release(sk_est);
-            if (ret == 0) {
-                skb->mark = cfg->tproxy_mark;
-            }
             return TC_ACT_OK;
         }
 
         // 2. Paket SYN pertama: arahkan ke listener Xray 127.0.0.1:target_port
-        tuple.ipv4.daddr = bpf_htonl(0x7F000001);
+        tuple.ipv4.daddr = 0; // 0.0.0.0
         tuple.ipv4.dport = bpf_htons(target_port);
         struct bpf_sock *sk_lis = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
         if (sk_lis) {
-            long ret = bpf_sk_assign(skb, sk_lis, 0);
+            bpf_sk_assign(skb, sk_lis, BPF_SK_LOOKUP_F_REPLACE);
             bpf_sk_release(sk_lis);
-            if (ret == 0) {
-                skb->mark = cfg->tproxy_mark;
-            }
         }
         return TC_ACT_OK;
     } else {
         // UDP (DNS 1053 atau UDP umum 9898)
-        tuple.ipv4.daddr = bpf_htonl(0x7F000001);
+        tuple.ipv4.daddr = 0; // 0.0.0.0
         tuple.ipv4.dport = bpf_htons(target_port);
         struct bpf_sock *sk_udp = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
         if (sk_udp) {
-            long ret = bpf_sk_assign(skb, sk_udp, 0);
+            bpf_sk_assign(skb, sk_udp, BPF_SK_LOOKUP_F_REPLACE);
             bpf_sk_release(sk_udp);
-            if (ret == 0) {
-                skb->mark = cfg->tproxy_mark;
-            }
         }
         return TC_ACT_OK;
     }
