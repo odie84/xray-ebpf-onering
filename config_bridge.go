@@ -824,9 +824,15 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				m["protocol"] = "dokodemo-door"
 				m["listen"] = tproxyListen
 				m["port"] = tproxyPort
-				m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
+				m["settings"] = tproxySettings
+				m["sniffing"] = map[string]any{
+					"enabled":      true,
+					"routeOnly":    false,
+					"destOverride": []string{"http", "tls", "quic"},
+				}
 				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": tproxySockMode}}
 			}
+
 			if t == "redir-in" || int(p) == redirPort {
 				hasRedirIn = true
 				m["protocol"] = "dokodemo-door"
@@ -866,8 +872,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			"listen":         tproxyListen,
 			"port":           tproxyPort,
 			"protocol":       "dokodemo-door",
-			"settings":       map[string]any{"network": "tcp,udp", "followRedirect": true},
-			"sniffing":       map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
+			"settings":       tproxySettings,
+			"sniffing":       map[string]any{"enabled": true, "routeOnly": false, "destOverride": []string{"http", "tls", "quic"}},
 			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": tproxySockMode}},
 		})
 	}
