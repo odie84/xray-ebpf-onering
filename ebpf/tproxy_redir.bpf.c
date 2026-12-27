@@ -89,30 +89,50 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
 
     __u16 target_port = (dport == bpf_htons(53)) ? cfg->dns_port : cfg->tproxy_port;
 
-    struct bpf_sock *sk = NULL;
     struct bpf_sock_tuple tuple = {};
     tuple.ipv4.saddr = iph->saddr;
     tuple.ipv4.sport = sport;
 
     if (iph->protocol == IPPROTO_TCP) {
-        // 1. Cari established socket IPv4 (IP & port tujuan asli)
+        // 1. Cari established socket TCP (IP & port tujuan asli)
         tuple.ipv4.daddr = iph->daddr;
         tuple.ipv4.dport = dport;
-        sk = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
-
-        // 2. Jika paket SYN pertama, arahkan ke listener IPv4 127.0.0.1:target_port
-        if (!sk) {
-            tuple.ipv4.daddr = bpf_htonl(0x7F000001);
-            tuple.ipv4.dport = bpf_htons(target_port);
-            sk = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
+        struct bpf_sock *sk_est = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
+        if (sk_est) {
+            long ret = bpf_sk_assign(skb, sk_est, 0);
+            bpf_sk_release(sk_est);
+            if (ret == 0) {
+                skb->mark = cfg->tproxy_mark;
+            }
+            return TC_ACT_OK;
         }
-    } else {
-        // Listener UDP IPv4 127.0.0.1:target_port
+
+        // 2. Paket SYN pertama: arahkan ke listener Xray 127.0.0.1:target_port
         tuple.ipv4.daddr = bpf_htonl(0x7F000001);
         tuple.ipv4.dport = bpf_htons(target_port);
-        sk = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
+        struct bpf_sock *sk_lis = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
+        if (sk_lis) {
+            long ret = bpf_sk_assign(skb, sk_lis, 0);
+            bpf_sk_release(sk_lis);
+            if (ret == 0) {
+                skb->mark = cfg->tproxy_mark;
+            }
+        }
+        return TC_ACT_OK;
+    } else {
+        // UDP (DNS 1053 atau UDP umum 9898)
+        tuple.ipv4.daddr = bpf_htonl(0x7F000001);
+        tuple.ipv4.dport = bpf_htons(target_port);
+        struct bpf_sock *sk_udp = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
+        if (sk_udp) {
+            long ret = bpf_sk_assign(skb, sk_udp, 0);
+            bpf_sk_release(sk_udp);
+            if (ret == 0) {
+                skb->mark = cfg->tproxy_mark;
+            }
+        }
+        return TC_ACT_OK;
     }
-    return TC_ACT_OK;
 }
 
 // Hook untuk interface LAN (br-lan) - memiliki Ethernet header
