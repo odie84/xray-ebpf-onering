@@ -27,6 +27,7 @@ type bpfConfig struct {
 	BypassMark uint32
 	TproxyMark uint32
 	LoIfindex  uint32
+	LanIp      uint32
 }
 
 var (
@@ -35,8 +36,27 @@ var (
 	bpfLinks []link.Link
 )
 
+func getInterfaceIPv4(ifName string) net.IP {
+	ief, err := net.InterfaceByName(ifName)
+	if err != nil {
+		return net.ParseIP("127.0.0.1").To4()
+	}
+	addrs, err := ief.Addrs()
+	if err != nil {
+		return net.ParseIP("127.0.0.1").To4()
+	}
+	for _, addr := range addrs {
+		if ipnet, ok := addr.(*net.IPNet); ok && !ipnet.IP.IsLoopback() {
+			if ip4 := ipnet.IP.To4(); ip4 != nil {
+				return ip4
+			}
+		}
+	}
+	return net.ParseIP("127.0.0.1").To4()
+}
+
 func setupEbpfPolicyRouting() {
-	// Matikan rp_filter agar paket IP publik yang dialihkan ke socket lokal tidak dibuang kernel
+	_ = exec.Command("sysctl", "-w", "net.ipv6.bindv6only=0").Run()
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.all.rp_filter=0").Run()
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.default.rp_filter=0").Run()
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.br-lan.rp_filter=0").Run()
@@ -45,7 +65,7 @@ func setupEbpfPolicyRouting() {
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.all.accept_local=1").Run()
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.br-lan.accept_local=1").Run()
 
-	// Bersihkan sisa rule/nftables lama agar murni eBPF yang menangani trafik
+	// Bersihkan sisa rule/nftables lama agar murni eBPF
 	_ = exec.Command("nft", "delete", "table", "inet", "xbox_ebpf").Run()
 	_ = exec.Command("ip", "rule", "del", "pref", "90").Run()
 	_ = exec.Command("ip", "rule", "del", "pref", "91").Run()
@@ -115,16 +135,21 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 		loIdx = uint32(loIf.Index)
 	}
 
+	lanIP4 := getInterfaceIPv4(lanIf)
+	// Konversi IPv4 bytes ke uint32 dalam format network byte order (BigEndian) di memori
+	lanIPUint32 := binary.NativeEndian.Uint32(lanIP4)
+
 	cfg := bpfConfig{
 		TproxyPort: uint16(tproxyPort),
 		DnsPort:    uint16(dnsPort),
 		BypassMark: 666,
 		TproxyMark: 0x1000000,
 		LoIfindex:  loIdx,
+		LanIp:      lanIPUint32,
 	}
 
 	var buf bytes.Buffer
-	if err := binary.Write(&buf, binary.LittleEndian, cfg); err != nil {
+	if err := binary.Write(&buf, binary.NativeEndian, cfg); err != nil {
 		coll.Close()
 		return fmt.Errorf("encode cfg_map: %w", err)
 	}
@@ -165,54 +190,44 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 		attachedLinks = append(attachedLinks, l)
 	}
 
-	// 2. Attach TCX Ingress pada interface Loopback (lo) untuk trafik lokal router
+	// 2. Attach TCX Ingress pada interface Loopback (lo)
 	if loIface, err := net.InterfaceByName("lo"); err == nil {
 		if prog := coll.Programs["tcx_lo_ingress"]; prog != nil {
-			l, err := link.AttachTCX(link.TCXOptions{
+			if l, err := link.AttachTCX(link.TCXOptions{
 				Interface: loIface.Index,
 				Program:   prog,
 				Attach:    ebpf.AttachTCXIngress,
-			})
-			if err != nil {
-				pushLogLine(fmt.Sprintf("Warning: attach tcx ingress on lo failed: %v", err))
-			} else {
+			}); err == nil {
 				attachedLinks = append(attachedLinks, l)
 			}
 		}
 	}
 
-	// 3. Attach Cgroup v2 hooks untuk trafik keluar lokal router
+	// 3. Attach Cgroup v2 hooks untuk trafik lokal router
 	cgPath := "/sys/fs/cgroup"
 	if prog := coll.Programs["cg_connect4"]; prog != nil {
-		l, err := link.AttachCgroup(link.CgroupOptions{
+		if l, err := link.AttachCgroup(link.CgroupOptions{
 			Path:    cgPath,
 			Attach:  ebpf.AttachCGroupInet4Connect,
 			Program: prog,
-		})
-		if err != nil {
-			pushLogLine(fmt.Sprintf("Warning: attach cg_connect4 failed: %v", err))
-		} else {
-			attachedLinks = append(attachedLinks, l)
+		}); err == nil {
+			bpfLinks = append(bpfLinks, l)
 		}
 	}
 	if prog := coll.Programs["cg_sendmsg4"]; prog != nil {
-		l, err := link.AttachCgroup(link.CgroupOptions{
+		if l, err := link.AttachCgroup(link.CgroupOptions{
 			Path:    cgPath,
 			Attach:  ebpf.AttachCGroupUDP4Sendmsg,
 			Program: prog,
-		})
-		if err != nil {
-			pushLogLine(fmt.Sprintf("Warning: attach cg_sendmsg4 failed: %v", err))
-		} else {
-			attachedLinks = append(attachedLinks, l)
+		}); err == nil {
+			bpfLinks = append(bpfLinks, l)
 		}
 	}
 
 	bpfMu.Lock()
-	bpfLinks = attachedLinks
+	bpfLinks = append(bpfLinks, attachedLinks...)
 	bpfMu.Unlock()
 
-	// Sync PID secara agresif di detik pertama saat xray-core baru spawn, lalu setiap 5 detik
 	go func() {
 		for i := 0; i < 5; i++ {
 			time.Sleep(300 * time.Millisecond)
@@ -235,7 +250,7 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 		}
 	}()
 
-	pushLogLine(fmt.Sprintf("Pure eBPF attached on %s + lo (TProxy:%d, DNS:%d)", lanIf, tproxyPort, dnsPort))
+	pushLogLine(fmt.Sprintf("Pure eBPF attached on %s (%s) + lo (TProxy:%d, DNS:%d)", lanIf, lanIP4.String(), tproxyPort, dnsPort))
 	return nil
 }
 
