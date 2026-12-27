@@ -93,7 +93,6 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     if ((void *)(iph + 1) > data_end) return TC_ACT_OK;
     if (iph->ihl != 5) return TC_ACT_OK;
 
-    // Simpan semua field header ke variabel lokal SEBELUM memodifikasi packet!
     __u8 proto = iph->protocol;
     if (proto != IPPROTO_TCP && proto != IPPROTO_UDP) return TC_ACT_OK;
 
@@ -152,17 +151,17 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     bpf_l3_csum_replace(skb, l3_csum_off, old_daddr, new_daddr, sizeof(new_daddr));
     bpf_skb_store_bytes(skb, daddr_off, &new_daddr, sizeof(new_daddr), 0);
 
-    // Gunakan variabel lokal `proto` (bukan `iph->protocol` yang sudah invalid!)
+    // Wajib BPF_F_PSEUDO_HDR untuk perubahan alamat IP di L4 checksum
     if (proto == IPPROTO_TCP) {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, check);
         __u32 dport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, dest);
-        bpf_l4_csum_replace(skb, l4_csum_off, old_daddr, new_daddr, sizeof(new_daddr));
+        bpf_l4_csum_replace(skb, l4_csum_off, old_daddr, new_daddr, BPF_F_PSEUDO_HDR | sizeof(new_daddr));
         bpf_l4_csum_replace(skb, l4_csum_off, old_dport, target_port_be, sizeof(target_port_be));
         bpf_skb_store_bytes(skb, dport_off, &target_port_be, sizeof(target_port_be), 0);
     } else {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, check);
         __u32 dport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, dest);
-        bpf_l4_csum_replace(skb, l4_csum_off, old_daddr, new_daddr, sizeof(new_daddr));
+        bpf_l4_csum_replace(skb, l4_csum_off, old_daddr, new_daddr, BPF_F_PSEUDO_HDR | sizeof(new_daddr));
         bpf_l4_csum_replace(skb, l4_csum_off, old_dport, target_port_be, sizeof(target_port_be));
         bpf_skb_store_bytes(skb, dport_off, &target_port_be, sizeof(target_port_be), 0);
     }
@@ -220,7 +219,6 @@ int tcx_lan_egress(struct __sk_buff *skb) {
     if (!val) return TC_ACT_OK;
 
     __u32 new_saddr = val->orig_dst_ip;
-    __u16 old_sport = sport;
     __u16 new_sport = val->orig_dst_port;
 
     __u32 l3_csum_off = sizeof(struct ethhdr) + offsetof(struct iphdr, check);
@@ -231,20 +229,20 @@ int tcx_lan_egress(struct __sk_buff *skb) {
     if (proto == IPPROTO_TCP) {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, check);
         __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, source);
-        // TCP lokal selalu CHECKSUM_PARTIAL: HANYA saddr (pseudo-header) yang di-update!
         bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
         bpf_skb_store_bytes(skb, sport_off, &new_sport, sizeof(new_sport), 0);
     } else {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, check);
         __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, source);
-        bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
+        __u16 zero_csum   = 0; // UDP IPv4 checksum=0 valid menurut RFC 768, bebas checksum mismatch
         bpf_skb_store_bytes(skb, sport_off, &new_sport, sizeof(new_sport), 0);
+        bpf_skb_store_bytes(skb, l4_csum_off, &zero_csum, sizeof(zero_csum), 0);
     }
 
     return TC_ACT_OK;
 }
 
-// 3. CGROUP CONNECT4: Belokkan koneksi keluar lokal router langsung ke lan_ip:tproxy_port
+// 3. CGROUP CONNECT4: Belokkan koneksi TCP keluar lokal router ke redir-in (9797) agar tujuan asli terbaca via SO_ORIGINAL_DST
 SEC("cgroup/connect4")
 int cg_connect4(struct bpf_sock_addr *ctx) {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
@@ -262,13 +260,13 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
         if (ctx->user_port != bpf_htons(53)) return 1;
     }
 
-    __u16 target_port = (ctx->user_port == bpf_htons(53)) ? cfg->dns_port : cfg->tproxy_port;
+    __u16 target_port = (ctx->user_port == bpf_htons(53)) ? cfg->dns_port : 9797;
     ctx->user_ip4 = bpf_htonl(0x7F000001); // 127.0.0.1
     ctx->user_port = bpf_htons(target_port);
     return 1;
 }
 
-// 4. CGROUP SENDMSG4: Belokkan paket UDP lokal router langsung ke lan_ip:tproxy_port/dns_port
+// 4. CGROUP SENDMSG4: Belokkan paket UDP lokal router ke lan_ip:tproxy_port
 SEC("cgroup/sendmsg4")
 int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
