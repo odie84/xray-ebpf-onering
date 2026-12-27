@@ -132,6 +132,7 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
         .client_ip = old_saddr,
         .client_port = sport,
         .proto = proto,
+        .pad = 0,
     };
     struct nat_val val = {
         .orig_dst_ip = old_daddr,
@@ -200,6 +201,7 @@ int tcx_lan_egress(struct __sk_buff *skb) {
         .client_ip = client_ip,
         .client_port = dport,
         .proto = proto,
+        .pad = 0,
     };
     struct nat_val *val = bpf_map_lookup_elem(&nat_map, &key);
     if (!val) return TC_ACT_OK;
@@ -266,8 +268,8 @@ int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     struct bpf_sock *sk = ctx->sk;
     if (sk && sk->mark == cfg->bypass_mark) return 1;
 
-    if (!is_fakeip_ipv4(ctx->user_ip4) && is_private_ipv4(ctx->user_ip4)) {
-        if (ctx->user_port != bpf_htons(53)) return 1;
+    if (is_private_ipv4(ctx->user_ip4) || ctx->user_port == bpf_htons(53)) {
+        return 1;
     }
 
     __u16 target_port = (ctx->user_port == bpf_htons(53)) ? cfg->dns_port : cfg->tproxy_port;
