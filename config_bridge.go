@@ -583,7 +583,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 
 	dnsServers := []any{
 		map[string]any{"address": "tls://1.1.1.1:853"},
-		map[string]any{"address": "https://1.1.1"},
+		map[string]any{"address": "https://1.1.1.1/dns-query"},
 		map[string]any{"address": "tcp://8.8.8.8:53"},
 	}
 	if len(outboundDomains) > 0 {
