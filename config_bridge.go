@@ -774,8 +774,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	dnsListen := "0.0.0.0"
 	dnsMode := "redirect"
 
-	dnsListen := "0.0.0.0"
-	dnsMode := "redirect"
 	if isEbpf {
 		ebpfLanIf, _, _ := readNativeEbpfParams()
 		lanIPStr := getInterfaceIPv4(ebpfLanIf).String()
