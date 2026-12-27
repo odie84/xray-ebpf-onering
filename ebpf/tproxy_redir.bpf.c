@@ -188,17 +188,9 @@ int tcx_lan_egress(struct __sk_buff *skb) {
     __u32 client_ip = iph->daddr;
     __u16 sport = 0, dport = 0;
 
-    if (proto == IPPROTO_TCP) {
-        struct tcphdr *tcph = (void *)(iph + 1);
-        if ((void *)(tcph + 1) > data_end) return TC_ACT_OK;
-        sport = tcph->source;
-        dport = tcph->dest;
-    } else {
-        struct udphdr *udph = (void *)(iph + 1);
-        if ((void *)(udph + 1) > data_end) return TC_ACT_OK;
-        sport = udph->source;
-        dport = udph->dest;
-    }
+    #ifndef CHECKSUM_PARTIAL
+    #define CHECKSUM_PARTIAL 3
+    #endif
 
     if (sport != bpf_htons(cfg->tproxy_port) && sport != bpf_htons(cfg->dns_port)) {
         return TC_ACT_OK;
@@ -216,6 +208,8 @@ int tcx_lan_egress(struct __sk_buff *skb) {
     __u16 old_sport = sport;
     __u16 new_sport = val->orig_dst_port;
 
+    __u32 ip_summed = skb->ip_summed;
+
     __u32 l3_csum_off = sizeof(struct ethhdr) + offsetof(struct iphdr, check);
     __u32 saddr_off   = sizeof(struct ethhdr) + offsetof(struct iphdr, saddr);
     bpf_l3_csum_replace(skb, l3_csum_off, old_saddr, new_saddr, sizeof(new_saddr));
@@ -226,13 +220,17 @@ int tcx_lan_egress(struct __sk_buff *skb) {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, check);
         __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, source);
         bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
-        bpf_l4_csum_replace(skb, l4_csum_off, old_sport, new_sport, sizeof(new_sport));
+        if (ip_summed != CHECKSUM_PARTIAL) {
+            bpf_l4_csum_replace(skb, l4_csum_off, old_sport, new_sport, sizeof(new_sport));
+        }
         bpf_skb_store_bytes(skb, sport_off, &new_sport, sizeof(new_sport), 0);
     } else {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, check);
         __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, source);
         bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
-        bpf_l4_csum_replace(skb, l4_csum_off, old_sport, new_sport, sizeof(new_sport));
+        if (ip_summed != CHECKSUM_PARTIAL) {
+            bpf_l4_csum_replace(skb, l4_csum_off, old_sport, new_sport, sizeof(new_sport));
+        }
         bpf_skb_store_bytes(skb, sport_off, &new_sport, sizeof(new_sport), 0);
     }
     return TC_ACT_OK;
