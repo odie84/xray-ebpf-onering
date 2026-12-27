@@ -385,8 +385,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			uuidStr, _ := m["uuid"].(string)
 			pwdStr, _ := m["password"].(string)
 			if net.ParseIP(srv) == nil {
- 				domainSet[srv] = true
- 			}
+				domainSet[srv] = true
+			}
 			if proto == "vless" {
 				m["settings"] = map[string]any{
 					"address":    srv,
@@ -578,33 +578,35 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 
 	var outboundDomains []string
 	for dom := range domainSet {
-		outboundDomains = append(outboundDomains, dom)
+		outboundDomains = append(outboundDomains, "full:"+dom)
 	}
 
 	dnsServers := []any{
-		map[string]any{"address": "tls://1.1.1.1:853", "tag": "dns-dot"},
-		map[string]any{"address": "https://1.1.1", "tag": "dns-proxy"},
-		map[string]any{"address": "tcp://8.8.8.8:53", "tag": "dns-backup"},
+		map[string]any{"address": "tls://1.1.1.1:853"},
+		map[string]any{"address": "https://1.1.1"},
+		map[string]any{"address": "tcp://8.8.8.8:53"},
 	}
 	if len(outboundDomains) > 0 {
-		dnsServers = append(dnsServers, map[string]any{
-			"address":      "1.1.1.1",
-			"port":         53,
-			"domains":      outboundDomains,
-			"skipFallback": true,
-			"tag":          "dns-direct",
-		})
+		directResolver := wanDNS
+		if directResolver == "" {
+			directResolver = "1.1.1.1"
+		}
+		dnsServers = append([]any{
+			map[string]any{
+				"address":      directResolver,
+				"port":         53,
+				"domains":      outboundDomains,
+				"skipFallback": true,
+			},
+		}, dnsServers...)
 	}
 
 	doc["dns"] = map[string]any{
 		"tag":           "dns-internal",
 		"queryStrategy": "UseIPv4",
 		"disableCache":  false,
-		"hosts": map[string]any{
-			"cloudflare-dns.com": []string{"1.1.1.1", "1.0.0.1"},
-			"dns.google":         []string{"8.8.8.8", "8.8.4.4"},
-		},
-		"servers": dnsServers,
+		"hosts":         hostsMap,
+		"servers":       dnsServers,
 	}
 
 	routing, _ := doc["routing"].(map[string]any)
@@ -664,7 +666,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		googleNow = "Proxy"
 	}
 	if gamesNow == "" {
-		gamesNow = "direct"
+		gamesNow = "DIRECT"
 	}
 
 	pChoice = proxyNow
@@ -873,22 +875,43 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	doc["inbounds"] = inbounds
 
+	hasDirectOut := false
+	hasBlockOut := false
 	hasDnsOut := false
 	for _, ob := range validObs {
 		if m, ok := ob.(map[string]any); ok {
-			if t, _ := m["tag"].(string); t == "dns-out" {
+			t, _ := m["tag"].(string)
+			switch t {
+			case "direct":
+				hasDirectOut = true
+			case "block":
+				hasBlockOut = true
+			case "dns-out":
 				hasDnsOut = true
 			}
 		}
 	}
-	if !hasDnsOut {
+	if !hasDirectOut {
+		directOb := map[string]any{
+			"tag":      "direct",
+			"protocol": "freedom",
+		}
+		injectMark666(directOb)
+		validObs = append(validObs, directOb)
+	}
+	if !hasBlockOut {
 		validObs = append(validObs, map[string]any{
+			"tag":      "block",
+			"protocol": "blackhole",
+		})
+	}
+	if !hasDnsOut {
+		dnsOb := map[string]any{
 			"tag":      "dns-out",
 			"protocol": "dns",
-			"streamSettings": map[string]any{
-				"sockopt": map[string]any{"mark": 666},
-			},
-		})
+		}
+		injectMark666(dnsOb)
+		validObs = append(validObs, dnsOb)
 	}
 	doc["outbounds"] = validObs
 
@@ -926,37 +949,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		},
 	}
 
-	 directDnsRule := map[string]any{
- 		"type":        "field",
- 		"inboundTag":  []string{"dns-direct"},
- 		"outboundTag": "direct",
- 	}
-
-	dohDnsRule := map[string]any{
-		"type":       "field",
-		"inboundTag": []string{"dns-internal"},
-		"ip":         []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
-	}
-	applyGroupTarget(dohDnsRule, pChoice, pChoice, hasBalancer, firstProxy)
-
-	dnsRule := map[string]any{
-		"type":        "field",
-		"inboundTag":  []string{"dns-in"},
-		"port":        53,
-		"outboundTag": "dns-out",
-	}
-	apiRule := map[string]any{
-		"type":        "field",
-		"inboundTag":  []string{"api"},
-		"outboundTag": "api",
-	}
-	quicBlockRule := map[string]any{
-		"type":        "field",
-		"network":     "udp",
-		"port":        443,
-		"outboundTag": "block",
-	}
-
+	var prefixRules []any
 	hasApiRule := false
 	for _, rItem := range rules {
 		if rm, ok := rItem.(map[string]any); ok {
@@ -966,10 +959,52 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 	}
 	if !hasApiRule {
-		rules = append([]any{apiRule, directDnsRule, dohDnsRule, dnsRule, quicBlockRule}, rules...)
-	} else {
-		rules = append([]any{directDnsRule, dohDnsRule, dnsRule, quicBlockRule}, rules...)
+		prefixRules = append(prefixRules, map[string]any{
+			"type":        "field",
+			"inboundTag":  []string{"api"},
+			"outboundTag": "api",
+		})
 	}
+
+	// DNS internal query ke resolver langsung (WAN DNS / 1.1.1.1 port 53) diarahkan direct
+	directIps := []string{"1.1.1.1"}
+	if wanDNS != "" && wanDNS != "1.1.1.1" {
+		directIps = append(directIps, wanDNS)
+	}
+	prefixRules = append(prefixRules, map[string]any{
+		"type":        "field",
+		"inboundTag":  []string{"dns-internal"},
+		"port":        "53",
+		"ip":          directIps,
+		"outboundTag": "direct",
+	})
+
+	// DNS internal DoT/DoH/TCP resolver dilewatkan ke proxy pilihan
+	dohDnsRule := map[string]any{
+		"type":       "field",
+		"inboundTag": []string{"dns-internal"},
+		"ip":         []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
+	}
+	applyGroupTarget(dohDnsRule, pChoice, pChoice, hasBalancer, firstProxy)
+	prefixRules = append(prefixRules, dohDnsRule)
+
+	// Tangkap query DNS port 53 dari klien (baik via dns-in maupun tproxy-in) ke dns-out
+	prefixRules = append(prefixRules, map[string]any{
+		"type":        "field",
+		"inboundTag":  []string{"dns-in", "tproxy-in", "mixed-in"},
+		"port":        "53",
+		"outboundTag": "dns-out",
+	})
+
+	// Blokir UDP 443 (QUIC) agar trafik fallback ke TCP TLS
+	prefixRules = append(prefixRules, map[string]any{
+		"type":        "field",
+		"network":     "udp",
+		"port":        "443",
+		"outboundTag": "block",
+	})
+
+	rules = append(prefixRules, rules...)
 
 	var cleanRules []any
 	for _, rItem := range rules {
@@ -1015,4 +1050,3 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 
 	return outPath, obsList, pChoice, parsedRules, hasGames
 }
-
