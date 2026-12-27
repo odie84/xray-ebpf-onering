@@ -165,6 +165,7 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
 }
 
 // 2. EGRESS di br-lan: Kembalikan alamat sumber paket balasan dari Xray ke orig_dst_ip:orig_dst_port
+// 2. EGRESS di br-lan: Kembalikan alamat sumber paket balasan dari Xray ke orig_dst_ip:orig_dst_port
 SEC("tc")
 int tcx_lan_egress(struct __sk_buff *skb) {
     void *data_end = (void *)(long)skb->data_end;
@@ -190,17 +191,15 @@ int tcx_lan_egress(struct __sk_buff *skb) {
     __u16 sport = 0, dport = 0;
 
     if (proto == IPPROTO_TCP) {
-        __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, check);
-        __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, source);
-        bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
-        bpf_l4_csum_replace(skb, l4_csum_off, old_sport, new_sport, sizeof(new_sport));
-        bpf_skb_store_bytes(skb, sport_off, &new_sport, sizeof(new_sport), 0);
+        struct tcphdr *tcph = (void *)(iph + 1);
+        if ((void *)(tcph + 1) > data_end) return TC_ACT_OK;
+        sport = tcph->source;
+        dport = tcph->dest;
     } else {
-        __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, check);
-        __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, source);
-        bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
-        bpf_l4_csum_replace(skb, l4_csum_off, old_sport, new_sport, sizeof(new_sport));
-        bpf_skb_store_bytes(skb, sport_off, &new_sport, sizeof(new_sport), 0);
+        struct udphdr *udph = (void *)(iph + 1);
+        if ((void *)(udph + 1) > data_end) return TC_ACT_OK;
+        sport = udph->source;
+        dport = udph->dest;
     }
 
     if (sport != bpf_htons(cfg->tproxy_port) && sport != bpf_htons(cfg->dns_port)) {
@@ -225,18 +224,20 @@ int tcx_lan_egress(struct __sk_buff *skb) {
     bpf_l3_csum_replace(skb, l3_csum_off, old_saddr, new_saddr, sizeof(new_saddr));
     bpf_skb_store_bytes(skb, saddr_off, &new_saddr, sizeof(new_saddr), 0);
 
-    // Gunakan variabel lokal `proto` (bukan `iph->protocol` yang sudah invalid!)
     if (proto == IPPROTO_TCP) {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, check);
         __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, source);
         bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
+        bpf_l4_csum_replace(skb, l4_csum_off, old_sport, new_sport, sizeof(new_sport));
         bpf_skb_store_bytes(skb, sport_off, &new_sport, sizeof(new_sport), 0);
     } else {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, check);
         __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, source);
         bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
+        bpf_l4_csum_replace(skb, l4_csum_off, old_sport, new_sport, sizeof(new_sport));
         bpf_skb_store_bytes(skb, sport_off, &new_sport, sizeof(new_sport), 0);
     }
+
     return TC_ACT_OK;
 }
 
