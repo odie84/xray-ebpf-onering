@@ -56,7 +56,7 @@ struct {
 
 struct {
     __uint(type, BPF_MAP_TYPE_LRU_HASH);
-    __uint(max_entries, 16384);
+    __uint(max_entries, 65536);
     __type(key, struct nat_key);
     __type(value, struct nat_val);
 } nat_map SEC(".maps");
