@@ -774,14 +774,22 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	dnsListen := "0.0.0.0"
 	dnsMode := "redirect"
 	tproxySockMode := "tproxy"
+	tproxySettings := map[string]any{"network": "tcp,udp", "followRedirect": true}
 
 	if isEbpf {
 		ebpfLanIf, _, _ := readNativeEbpfParams()
 		lanIPStr := getInterfaceIPv4(ebpfLanIf).String()
-		tproxyListen = lanIPStr
+		tproxyListen = "0.0.0.0" // Dengarkan di 10.10.10.1 (LAN) sekaligus 127.0.0.1 (curl lokal router)
 		dnsListen = lanIPStr
 		dnsMode = "off"
 		tproxySockMode = "off"
+		// WAJIB followRedirect: false agar tidak memicu "loopback connection detected"
+		tproxySettings = map[string]any{
+			"address":        "1.1.1.1",
+			"port":           443,
+			"network":        "tcp,udp",
+			"followRedirect": false,
+		}
 	}
 
 	inbounds, _ := doc["inbounds"].([]any)
