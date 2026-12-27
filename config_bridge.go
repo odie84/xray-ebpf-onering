@@ -770,11 +770,12 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	isEbpf := strings.Contains(strings.ToLower(filepath.Base(os.Args[0])), "ebpf") || os.Getenv("XRAY_EBPF") == "1"
-	tproxyListen := "0.0.0.0"
+	tproxyListen := "127.0.0.1"
 
 	dnsListen := "0.0.0.0"
 	dnsMode := "redirect"
 	if isEbpf {
+		dnsListen = "127.0.0.1"
 		dnsMode = "tproxy"
 	}
 
@@ -813,8 +814,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
 				m["streamSettings"] = map[string]any{
 					"sockopt": map[string]any{
-						"tproxy":         "tproxy",
-						"domainStrategy": "UseIPv4",
+						"tproxy":         "tproxy"
 					},
 				}
 			}
@@ -835,8 +835,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				m["settings"] = map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true}
 				m["streamSettings"] = map[string]any{
 					"sockopt": map[string]any{
-						"tproxy":         dnsMode,
-						"domainStrategy": "UseIPv4",
+						"tproxy":         dnsMode
 					},
 				}
 			}
