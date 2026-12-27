@@ -99,7 +99,7 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
         tuple.ipv4.dport = dport;
         struct bpf_sock *sk_est = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
         if (sk_est) {
-            long ret = bpf_sk_assign(skb, sk_est, 0);
+            bpf_sk_assign(skb, sk_est, 0);
             bpf_sk_release(sk_est);
             if (ret == 0) {
                 skb->mark = cfg->tproxy_mark;
@@ -112,11 +112,8 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
         tuple.ipv4.dport = bpf_htons(target_port);
         struct bpf_sock *sk_lis = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
         if (sk_lis) {
-            long ret = bpf_sk_assign(skb, sk_lis, 0);
+            bpf_sk_assign(skb, sk_lis, 0);
             bpf_sk_release(sk_lis);
-            if (ret == 0) {
-                skb->mark = cfg->tproxy_mark;
-            }
         }
         return TC_ACT_OK;
     } else {
@@ -125,11 +122,8 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
         tuple.ipv4.dport = bpf_htons(target_port);
         struct bpf_sock *sk_udp = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
         if (sk_udp) {
-            long ret = bpf_sk_assign(skb, sk_udp, 0);
+            bpf_sk_assign(skb, sk_udp, 0);
             bpf_sk_release(sk_udp);
-            if (ret == 0) {
-                skb->mark = cfg->tproxy_mark;
-            }
         }
         return TC_ACT_OK;
     }
