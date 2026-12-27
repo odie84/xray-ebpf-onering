@@ -1010,10 +1010,17 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	//applyGroupTarget(dohDnsRule, pChoice, pChoice, hasBalancer, firstProxy)
 	prefixRules = append(prefixRules, dohDnsRule)
 
-	// Tangkap query DNS port 53 dari klien (baik via dns-in maupun tproxy-in) ke dns-out
+	// Tangkap semua query DNS yang masuk melalui dns-in (port 1053 dari eBPF) ke dns-out
 	prefixRules = append(prefixRules, map[string]any{
 		"type":        "field",
-		"inboundTag":  []string{"dns-in", "tproxy-in", "mixed-in"},
+		"inboundTag":  []string{"dns-in"},
+		"outboundTag": "dns-out",
+	})
+
+	// Tangkap query DNS port 53 dari mixed-in / tproxy-in ke dns-out
+	prefixRules = append(prefixRules, map[string]any{
+		"type":        "field",
+		"inboundTag":  []string{"tproxy-in", "mixed-in"},
 		"port":        "53",
 		"outboundTag": "dns-out",
 	})
