@@ -27,6 +27,7 @@ struct config {
     __u16 dns_port;
     __u32 bypass_mark;
     __u32 tproxy_mark;
+    __u32 lo_ifindex;
 };
 
 struct {
@@ -117,10 +118,13 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
         bpf_sk_release(sk);
         if (ret == 0) {
             skb->mark = cfg->tproxy_mark;
+            // Jika paket datang dari br-lan (bukan lo), redirect langsung ke lo ingress
+            if (skb->ifindex != cfg->lo_ifindex && cfg->lo_ifindex > 0) {
+                return bpf_redirect(cfg->lo_ifindex, BPF_F_INGRESS);
+            }
             return TC_ACT_OK;
         }
     }
-
     return TC_ACT_OK;
 }
 
