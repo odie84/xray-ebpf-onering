@@ -936,8 +936,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	if !hasBlockOut {
 		validObs = append(validObs, map[string]any{
-			"tag":      "block",
-			"protocol": "blackhole",
+			"protocol": "freedom",
+			"settings": map[string]any{"response": map[string]any{"type": "none"}},
 		})
 	}
 	if !hasDnsOut {
@@ -974,7 +974,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	sysPol["statsOutboundUplink"] = true
 	sysPol["statsOutboundDownlink"] = true
-	routing["domainStrategy"] = "IPIfNonMatch"
+	routing["domainStrategy"] = "AsIs"
 	policy["levels"] = map[string]any{
 		"0": map[string]any{
 			"handshake":    8,
@@ -1021,7 +1021,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		"ip":          []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
 		"outboundTag": "direct",
 	}
-	//applyGroupTarget(dohDnsRule, pChoice, pChoice, hasBalancer, firstProxy)
+	applyGroupTarget(dohDnsRule, pChoice, pChoice, hasBalancer, firstProxy)
 	prefixRules = append(prefixRules, dohDnsRule)
 
 	// Tangkap semua query DNS yang masuk melalui dns-in (port 1053 dari eBPF) ke dns-out
