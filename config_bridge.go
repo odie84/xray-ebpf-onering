@@ -778,8 +778,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	if isEbpf {
 		ebpfLanIf, _, _ := readNativeEbpfParams()
 		lanIPStr := getInterfaceIPv4(ebpfLanIf).String()
-		tproxyListen := lanIPStr
-		dnsListen := lanIPStr
+		tproxyListen = lanIPStr
+		dnsListen = lanIPStr
 		dnsMode = "off"
 		tproxySockMode = "off"
 	}
