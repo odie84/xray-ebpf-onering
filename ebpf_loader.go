@@ -42,32 +42,13 @@ func setupEbpfPolicyRouting() {
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.all.accept_local=1").Run()
 	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.br-lan.accept_local=1").Run()
 
+	// Bersihkan sisa rule/nftables lama agar murni eBPF yang menangani trafik
+	_ = exec.Command("nft", "delete", "table", "inet", "xbox_ebpf").Run()
 	_ = exec.Command("ip", "rule", "del", "pref", "90").Run()
 	_ = exec.Command("ip", "rule", "del", "pref", "91").Run()
-	_ = exec.Command("ip", "rule", "add", "fwmark", "0x2024", "lookup", "2024", "pref", "90").Run()
+	_ = exec.Command("ip", "rule", "del", "fwmark", "0x1000000", "lookup", "2024").Run()
+	_ = exec.Command("ip", "rule", "add", "fwmark", "0x1000000", "lookup", "2024", "pref", "90").Run()
 	_ = exec.Command("ip", "route", "replace", "local", "0.0.0.0/0", "dev", "lo", "table", "2024").Run()
-
-	nftScript := `table inet xbox_ebpf
-delete table inet xbox_ebpf
-table inet xbox_ebpf {
-  set local4 {
-    type ipv4_addr
-    flags interval
-    elements = { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.168.0.0/16, 224.0.0.0/3 }
-  }
-  chain prerouting {
-    type filter hook prerouting priority mangle; policy accept;
-    meta mark 666 return
-    iifname "br-lan" meta l4proto { tcp, udp } th dport 53 meta mark set 0x2024 tproxy ip to 127.0.0.1:1053 accept
-    fib daddr type local return
-    ip daddr @local4 return
-    iifname "br-lan" meta l4proto { tcp, udp } meta mark set 0x2024 tproxy ip to 127.0.0.1:9898 accept
-  }
-}
-`
-	cmd := exec.Command("nft", "-f", "-")
-	cmd.Stdin = strings.NewReader(nftScript)
-	_ = cmd.Run()
 }
 
 func cleanupEbpfPolicyRouting() {
@@ -145,12 +126,12 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 	syncBypassPids()
 	setupEbpfPolicyRouting()
 
+	// 1. Attach TCX Ingress pada interface LAN (br-lan)
 	iface, err := net.InterfaceByName(lanIf)
 	if err != nil {
 		stopNativeEbpf()
 		return fmt.Errorf("interface %s: %w", lanIf, err)
 	}
-
 	if prog := coll.Programs["tcx_lan_ingress"]; prog != nil {
 		l, err := link.AttachTCX(link.TCXOptions{
 			Interface: iface.Index,
@@ -164,6 +145,20 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 		bpfLinks = append(bpfLinks, l)
 	}
 
+	// 2. Attach TCX Ingress pada interface Loopback (lo) untuk trafik lokal router
+	if loIface, err := net.InterfaceByName("lo"); err == nil {
+		if prog := coll.Programs["tcx_lo_ingress"]; prog != nil {
+			if l, err := link.AttachTCX(link.TCXOptions{
+				Interface: loIface.Index,
+				Program:   prog,
+				Attach:    ebpf.AttachTCXIngress,
+			}); err == nil {
+				bpfLinks = append(bpfLinks, l)
+			}
+		}
+	}
+
+	// 3. Attach Cgroup v2 hooks untuk trafik keluar lokal router
 	cgPath := "/sys/fs/cgroup"
 	if prog := coll.Programs["cg_connect4"]; prog != nil {
 		if l, err := link.AttachCgroup(link.CgroupOptions{
@@ -184,31 +179,22 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 		}
 	}
 
-	if prog := coll.Programs["cg_sendmsg4"]; prog != nil {
-		if l, err := link.AttachCgroup(link.CgroupOptions{
-			Path:    cgPath,
-			Attach:  ebpf.AttachCGroupUDP4Sendmsg,
-			Program: prog,
-		}); err == nil {
-			bpfLinks = append(bpfLinks, l)
-		}
-	}
-
+	// Sync PID secara berkala tanpa menjalankan ulang exec/sysctl/nft
 	go func() {
-		for {
-			time.Sleep(3 * time.Second)
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for range ticker.C {
 			bpfMu.RLock()
 			active := bpfColl != nil
 			bpfMu.RUnlock()
 			if !active {
 				return
 			}
-			setupEbpfPolicyRouting()
 			syncBypassPids()
 		}
 	}()
 
-	pushLogLine(fmt.Sprintf("Native eBPF attached on %s (TProxy:%d, DNS:%d)", lanIf, tproxyPort, dnsPort))
+	pushLogLine(fmt.Sprintf("Pure eBPF attached on %s + lo (TProxy:%d, DNS:%d)", lanIf, tproxyPort, dnsPort))
 	return nil
 }
 
