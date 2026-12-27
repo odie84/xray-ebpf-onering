@@ -92,38 +92,66 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
 
     __u16 target_port = (dport == bpf_htons(53)) ? cfg->dns_port : cfg->tproxy_port;
 
-    struct bpf_sock_tuple tuple = {};
-    tuple.ipv4.saddr = iph->saddr;
-    tuple.ipv4.sport = sport;
-
     if (iph->protocol == IPPROTO_TCP) {
-        // 1. Cari established socket TCP (IP & port tujuan asli)
-        tuple.ipv4.daddr = iph->daddr;
-        tuple.ipv4.dport = dport;
-        struct bpf_sock *sk_est = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
+        // 1. Cari established socket TCP IPv4
+        struct bpf_sock_tuple tuple4 = {};
+        tuple4.ipv4.saddr = iph->saddr;
+        tuple4.ipv4.sport = sport;
+        tuple4.ipv4.daddr = iph->daddr;
+        tuple4.ipv4.dport = dport;
+
+        struct bpf_sock *sk_est = bpf_sk_lookup_tcp(skb, &tuple4, sizeof(tuple4.ipv4), BPF_F_CURRENT_NETNS, 0);
         if (sk_est) {
             bpf_sk_assign(skb, sk_est, BPF_SK_LOOKUP_F_REPLACE);
             bpf_sk_release(sk_est);
             return TC_ACT_OK;
         }
 
-        // 2. Paket SYN pertama: arahkan ke listener Xray 0.0.0.0:target_port
-        tuple.ipv4.daddr = 0;
-        tuple.ipv4.dport = bpf_htons(target_port);
-        struct bpf_sock *sk_lis = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
+        // 2. Cari listener Xray dual-stack IPv6 (:::target_port) via IPv4-mapped address
+        struct bpf_sock_tuple tuple6 = {};
+        tuple6.ipv6.saddr[2] = bpf_htonl(0x0000FFFF);
+        tuple6.ipv6.saddr[3] = iph->saddr;
+        tuple6.ipv6.sport = sport;
+        tuple6.ipv6.dport = bpf_htons(target_port);
+
+        struct bpf_sock *sk_lis = bpf_sk_lookup_tcp(skb, &tuple6, sizeof(tuple6.ipv6), BPF_F_CURRENT_NETNS, 0);
         if (sk_lis) {
             bpf_sk_assign(skb, sk_lis, BPF_SK_LOOKUP_F_REPLACE);
             bpf_sk_release(sk_lis);
+        } else {
+            // Fallback ke IPv4 wildcard 0.0.0.0:target_port jika tidak dual-stack
+            tuple4.ipv4.daddr = 0;
+            tuple4.ipv4.dport = bpf_htons(target_port);
+            sk_lis = bpf_sk_lookup_tcp(skb, &tuple4, sizeof(tuple4.ipv4), BPF_F_CURRENT_NETNS, 0);
+            if (sk_lis) {
+                bpf_sk_assign(skb, sk_lis, BPF_SK_LOOKUP_F_REPLACE);
+                bpf_sk_release(sk_lis);
+            }
         }
         return TC_ACT_OK;
     } else {
-        // UDP (DNS 1053 atau UDP umum 9898) ke listener 0.0.0.0:target_port
-        tuple.ipv4.daddr = 0;
-        tuple.ipv4.dport = bpf_htons(target_port);
-        struct bpf_sock *sk_udp = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
+        // UDP: cari listener Xray dual-stack IPv6 (:::target_port)
+        struct bpf_sock_tuple tuple6 = {};
+        tuple6.ipv6.saddr[2] = bpf_htonl(0x0000FFFF);
+        tuple6.ipv6.saddr[3] = iph->saddr;
+        tuple6.ipv6.sport = sport;
+        tuple6.ipv6.dport = bpf_htons(target_port);
+
+        struct bpf_sock *sk_udp = bpf_sk_lookup_udp(skb, &tuple6, sizeof(tuple6.ipv6), BPF_F_CURRENT_NETNS, 0);
         if (sk_udp) {
             bpf_sk_assign(skb, sk_udp, BPF_SK_LOOKUP_F_REPLACE);
             bpf_sk_release(sk_udp);
+        } else {
+            struct bpf_sock_tuple tuple4 = {};
+            tuple4.ipv4.saddr = iph->saddr;
+            tuple4.ipv4.sport = sport;
+            tuple4.ipv4.daddr = 0;
+            tuple4.ipv4.dport = bpf_htons(target_port);
+            sk_udp = bpf_sk_lookup_udp(skb, &tuple4, sizeof(tuple4.ipv4), BPF_F_CURRENT_NETNS, 0);
+            if (sk_udp) {
+                bpf_sk_assign(skb, sk_udp, BPF_SK_LOOKUP_F_REPLACE);
+                bpf_sk_release(sk_udp);
+            }
         }
         return TC_ACT_OK;
     }
