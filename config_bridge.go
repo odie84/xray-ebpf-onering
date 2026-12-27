@@ -770,16 +770,16 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	isEbpf := strings.Contains(strings.ToLower(filepath.Base(os.Args[0])), "ebpf") || os.Getenv("XRAY_EBPF") == "1"
-	tproxyListen = "127.0.0.1"
-	dnsListen = "0.0.0.0"
+	tproxyListen := "127.0.0.1"
+	dnsListen := "0.0.0.0"
 	dnsMode := "redirect"
 	tproxySockMode := "tproxy"
 
 	if isEbpf {
 		ebpfLanIf, _, _ := readNativeEbpfParams()
 		lanIPStr := getInterfaceIPv4(ebpfLanIf).String()
-		tproxyListen = lanIPStr
-		dnsListen = lanIPStr
+		tproxyListen := lanIPStr
+		dnsListen := lanIPStr
 		dnsMode = "off"
 		tproxySockMode = "off"
 	}
@@ -860,7 +860,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			"protocol":       "dokodemo-door",
 			"settings":       map[string]any{"network": "tcp,udp", "followRedirect": true},
 			"sniffing":       map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
+			m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": tproxySockMode}}
 		})
 	}
 	if !hasRedirIn {
