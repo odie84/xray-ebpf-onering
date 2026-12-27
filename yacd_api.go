@@ -779,7 +779,7 @@ func startYacdBridge(xrayArgs []string) {
 					pCur := proxyNow
 					groupMu.Unlock()
 
-					//go syncXrayLive(pCur, xrayArgs)
+					go syncXrayLive(pCur, xrayArgs)
 				}
 				writeCORS(w)
 				w.WriteHeader(http.StatusNoContent)
