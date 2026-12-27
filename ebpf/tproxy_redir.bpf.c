@@ -97,7 +97,7 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
     tuple.ipv4.sport = sport;
 
     if (iph->protocol == IPPROTO_TCP) {
-        // 1. Cari established socket TCP (termasuk SYN_RECV)
+        // 1. Cari established socket TCP (IP & port tujuan asli)
         tuple.ipv4.daddr = iph->daddr;
         tuple.ipv4.dport = dport;
         struct bpf_sock *sk_est = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
@@ -107,8 +107,8 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
             return TC_ACT_OK;
         }
 
-        // 2. Paket SYN pertama: arahkan ke listener Xray 127.0.0.1:target_port
-        tuple.ipv4.daddr = 0; // 0.0.0.0
+        // 2. Paket SYN pertama: arahkan ke listener Xray 0.0.0.0:target_port
+        tuple.ipv4.daddr = 0;
         tuple.ipv4.dport = bpf_htons(target_port);
         struct bpf_sock *sk_lis = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
         if (sk_lis) {
@@ -117,8 +117,8 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
         }
         return TC_ACT_OK;
     } else {
-        // UDP (DNS 1053 atau UDP umum 9898)
-        tuple.ipv4.daddr = 0; // 0.0.0.0
+        // UDP (DNS 1053 atau UDP umum 9898) ke listener 0.0.0.0:target_port
+        tuple.ipv4.daddr = 0;
         tuple.ipv4.dport = bpf_htons(target_port);
         struct bpf_sock *sk_udp = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
         if (sk_udp) {
@@ -129,7 +129,6 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
     }
 }
 
-// Hook untuk interface LAN (br-lan) - memiliki Ethernet header
 SEC("tc")
 int tcx_lan_ingress(struct __sk_buff *skb) {
     void *data_end = (void *)(long)skb->data_end;
@@ -154,7 +153,6 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     return do_sk_assign(skb, iph, data_end, cfg);
 }
 
-// Hook untuk interface Loopback (lo) - menangani paket lokal dari cg_connect4 / cg_sendmsg4
 SEC("tc")
 int tcx_lo_ingress(struct __sk_buff *skb) {
     void *data_end = (void *)(long)skb->data_end;
@@ -164,7 +162,6 @@ int tcx_lo_ingress(struct __sk_buff *skb) {
     struct config *cfg = bpf_map_lookup_elem(&cfg_map, &idx);
     if (!cfg) return TC_ACT_OK;
 
-    // Hanya proses paket lokal yang sudah ditandai tproxy_mark oleh cg_connect4 / cg_sendmsg4
     if (skb->mark != cfg->tproxy_mark) return TC_ACT_OK;
 
     struct ethhdr *eth = data;
