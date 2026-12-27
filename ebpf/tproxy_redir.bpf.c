@@ -16,6 +16,9 @@
 #ifndef SO_MARK
 #define SO_MARK 36
 #endif
+#ifndef BPF_F_CURRENT_NETNS
+#define BPF_F_CURRENT_NETNS (-1L)
+#endif
 
 char LICENSE[] SEC("license") = "GPL";
 
