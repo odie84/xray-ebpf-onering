@@ -55,33 +55,13 @@ func getInterfaceIPv4(ifName string) net.IP {
 	return net.ParseIP("127.0.0.1").To4()
 }
 
-func setupEbpfPolicyRouting() {
-	_ = exec.Command("sysctl", "-w", "net.ipv6.bindv6only=0").Run()
-	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.all.rp_filter=0").Run()
-	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.default.rp_filter=0").Run()
-	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.br-lan.rp_filter=0").Run()
-	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.lo.rp_filter=0").Run()
-	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.all.route_localnet=1").Run()
-	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.all.accept_local=1").Run()
-	_ = exec.Command("sysctl", "-w", "net.ipv4.conf.br-lan.accept_local=1").Run()
-
-	// Bersihkan sisa rule/nftables lama agar murni eBPF
+func cleanupOldRoutingRules() {
+	// Bersihkan sisa rule/nftables/table lama agar 100% murni eBPF
 	_ = exec.Command("nft", "delete", "table", "inet", "xbox_ebpf").Run()
-	_ = exec.Command("ip", "rule", "del", "pref", "90").Run()
-	_ = exec.Command("ip", "rule", "del", "pref", "91").Run()
-	_ = exec.Command("ip", "rule", "del", "fwmark", "0x1000000", "lookup", "2024").Run()
-
-	// Routing policy khusus trafik keluar lokal router (cgroup fwmark 0x1000000 -> lo)
-	_ = exec.Command("ip", "rule", "add", "fwmark", "0x1000000", "lookup", "2024", "pref", "90").Run()
-	_ = exec.Command("ip", "route", "replace", "local", "0.0.0.0/0", "dev", "lo", "table", "2024").Run()
-}
-
-func cleanupEbpfPolicyRouting() {
 	_ = exec.Command("ip", "rule", "del", "pref", "90").Run()
 	_ = exec.Command("ip", "rule", "del", "pref", "91").Run()
 	_ = exec.Command("ip", "rule", "del", "fwmark", "0x1000000", "lookup", "2024").Run()
 	_ = exec.Command("ip", "route", "flush", "table", "2024").Run()
-	_ = exec.Command("nft", "delete", "table", "inet", "xbox_ebpf").Run()
 }
 
 func syncBypassPids() {
@@ -136,7 +116,6 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 	}
 
 	lanIP4 := getInterfaceIPv4(lanIf)
-	// Konversi IPv4 bytes ke uint32 dalam format network byte order (BigEndian) di memori
 	lanIPUint32 := binary.NativeEndian.Uint32(lanIP4)
 
 	cfg := bpfConfig{
@@ -167,16 +146,17 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 	bpfMu.Unlock()
 
 	syncBypassPids()
-	setupEbpfPolicyRouting()
+	cleanupOldRoutingRules()
 
 	var attachedLinks []link.Link
 
-	// 1. Attach TCX Ingress pada interface LAN (br-lan)
 	iface, err := net.InterfaceByName(lanIf)
 	if err != nil {
 		stopNativeEbpf()
 		return fmt.Errorf("interface %s: %w", lanIf, err)
 	}
+
+	// 1. Attach TCX Ingress pada interface LAN (br-lan) -> DNAT ke lan_ip:port
 	if prog := coll.Programs["tcx_lan_ingress"]; prog != nil {
 		l, err := link.AttachTCX(link.TCXOptions{
 			Interface: iface.Index,
@@ -190,20 +170,21 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 		attachedLinks = append(attachedLinks, l)
 	}
 
-	// 2. Attach TCX Ingress pada interface Loopback (lo)
-	if loIface, err := net.InterfaceByName("lo"); err == nil {
-		if prog := coll.Programs["tcx_lo_ingress"]; prog != nil {
-			if l, err := link.AttachTCX(link.TCXOptions{
-				Interface: loIface.Index,
-				Program:   prog,
-				Attach:    ebpf.AttachTCXIngress,
-			}); err == nil {
-				attachedLinks = append(attachedLinks, l)
-			}
+	// 2. Attach TCX Egress pada interface LAN (br-lan) -> Reverse SNAT balasan ke klien
+	if prog := coll.Programs["tcx_lan_egress"]; prog != nil {
+		l, err := link.AttachTCX(link.TCXOptions{
+			Interface: iface.Index,
+			Program:   prog,
+			Attach:    ebpf.AttachTCXEgress,
+		})
+		if err != nil {
+			stopNativeEbpf()
+			return fmt.Errorf("attach tcx egress on %s: %w", lanIf, err)
 		}
+		attachedLinks = append(attachedLinks, l)
 	}
 
-	// 3. Attach Cgroup v2 hooks untuk trafik lokal router
+	// 3. Attach Cgroup v2 hooks untuk trafik keluar lokal router
 	cgPath := "/sys/fs/cgroup"
 	if prog := coll.Programs["cg_connect4"]; prog != nil {
 		if l, err := link.AttachCgroup(link.CgroupOptions{
@@ -211,7 +192,7 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 			Attach:  ebpf.AttachCGroupInet4Connect,
 			Program: prog,
 		}); err == nil {
-			bpfLinks = append(bpfLinks, l)
+			attachedLinks = append(attachedLinks, l)
 		}
 	}
 	if prog := coll.Programs["cg_sendmsg4"]; prog != nil {
@@ -220,7 +201,7 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 			Attach:  ebpf.AttachCGroupUDP4Sendmsg,
 			Program: prog,
 		}); err == nil {
-			bpfLinks = append(bpfLinks, l)
+			attachedLinks = append(attachedLinks, l)
 		}
 	}
 
@@ -244,18 +225,15 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 				return
 			}
 			syncBypassPids()
-			if out, err := exec.Command("ip", "rule", "show", "pref", "90").Output(); err == nil && len(bytes.TrimSpace(out)) == 0 {
-				setupEbpfPolicyRouting()
-			}
 		}
 	}()
 
-	pushLogLine(fmt.Sprintf("Pure eBPF attached on %s (%s) + lo (TProxy:%d, DNS:%d)", lanIf, lanIP4.String(), tproxyPort, dnsPort))
+	pushLogLine(fmt.Sprintf("Pure eBPF L4 Redirect attached on %s (%s) (Proxy:%d, DNS:%d)", lanIf, lanIP4.String(), tproxyPort, dnsPort))
 	return nil
 }
 
 func stopNativeEbpf() {
-	cleanupEbpfPolicyRouting()
+	cleanupOldRoutingRules()
 
 	bpfMu.Lock()
 	for _, l := range bpfLinks {
