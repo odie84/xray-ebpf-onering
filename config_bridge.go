@@ -860,7 +860,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			"protocol":       "dokodemo-door",
 			"settings":       map[string]any{"network": "tcp,udp", "followRedirect": true},
 			"sniffing":       map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
-			m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": tproxySockMode}}
+			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": tproxySockMode}},
 		})
 	}
 	if !hasRedirIn {
