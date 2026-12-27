@@ -270,7 +270,7 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
 SEC("cgroup/sendmsg4")
 int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
-    /if (bpf_map_lookup_elem(&bypass_pid_map, &pid)) return 1;
+    if (bpf_map_lookup_elem(&bypass_pid_map, &pid)) return 1;
     if (ctx->protocol != IPPROTO_UDP) return 1;
 
     __u32 idx = 0;
