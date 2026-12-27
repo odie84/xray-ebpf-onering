@@ -582,7 +582,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	dnsServers := []any{
-		map[string]any{"address": "https://1.1.1.1"},
+		map[string]any{"address": "https://1.1.1"},
 		map[string]any{"address": "https://dns.google"},
 		map[string]any{"address": "tcp://8.8.8.8:53"},
 	}
