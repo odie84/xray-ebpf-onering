@@ -118,15 +118,6 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
         bpf_sk_release(sk);
         if (ret == 0) {
             skb->mark = cfg->tproxy_mark;
-            if (skb->ifindex != cfg->lo_ifindex && cfg->lo_ifindex > 0) {
-                void *d = (void *)(long)skb->data;
-                void *de = (void *)(long)skb->data_end;
-                struct ethhdr *e = d;
-                if ((void *)(e + 1) <= de) {
-                    __builtin_memset(e->h_dest, 0, ETH_ALEN);
-                }
-                return bpf_redirect(cfg->lo_ifindex, BPF_F_INGRESS);
-            }
             return TC_ACT_OK;
         }
     }
