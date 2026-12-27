@@ -576,7 +576,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 	}
 
-		var outboundDomains []string
+	var outboundDomains []string
 	for dom := range domainSet {
 		outboundDomains = append(outboundDomains, dom)
 	}
@@ -745,7 +745,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		})
 	}
 
-		redirPort := 9797
+	redirPort := 9797
 	tproxyPort := 9898
 	mixedPort := 7890
 	if rawIni, err := os.ReadFile("/etc/xbox/setting.ini"); err == nil {
@@ -966,9 +966,9 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		}
 	}
 	if !hasApiRule {
-		rules = append([]any{apiRule, directDnsRule, dohDnsRule, dnsRule}, rules...)
+		rules = append([]any{apiRule, directDnsRule, dohDnsRule, dnsRule, quicBlockRule}, rules...)
 	} else {
-		rules = append([]any{directDnsRule, dohDnsRule, dnsRule}, rules...)
+		rules = append([]any{directDnsRule, dohDnsRule, dnsRule, quicBlockRule}, rules...)
 	}
 
 	var cleanRules []any
