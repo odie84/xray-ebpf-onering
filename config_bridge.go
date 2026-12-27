@@ -811,7 +811,12 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				m["listen"] = tproxyListen
 				m["port"] = tproxyPort
 				m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
-				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
+				m["streamSettings"] = map[string]any{
+					"sockopt": map[string]any{
+						"tproxy":         "tproxy",
+						"domainStrategy": "UseIPv4",
+					},
+				}
 			}
 			if t == "redir-in" || int(p) == redirPort {
 				hasRedirIn = true
@@ -828,7 +833,12 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				m["listen"] = dnsListen
 				m["port"] = 1053
 				m["settings"] = map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true}
-				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": dnsMode}}
+				m["streamSettings"] = map[string]any{
+					"sockopt": map[string]any{
+						"tproxy":         dnsMode,
+						"domainStrategy": "UseIPv4",
+					},
+				}
 			}
 			if t == "mixed-in" || int(p) == mixedPort {
 				hasMixedIn = true
@@ -849,9 +859,14 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	if !hasTproxyIn {
 		inbounds = append(inbounds, map[string]any{
 			"tag": "tproxy-in", "listen": tproxyListen, "port": tproxyPort, "protocol": "dokodemo-door",
-			"settings":       map[string]any{"network": "tcp,udp", "followRedirect": true},
-			"sniffing":       map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
+			"settings": map[string]any{"network": "tcp,udp", "followRedirect": true},
+			"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
+			"streamSettings": map[string]any{
+				"sockopt": map[string]any{
+					"tproxy":         "tproxy",
+					"domainStrategy": "UseIPv4",
+				},
+			},
 		})
 	}
 	if !hasRedirIn {
@@ -872,8 +887,13 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	if !hasDnsIn {
 		inbounds = append(inbounds, map[string]any{
 			"tag": "dns-in", "listen": dnsListen, "port": 1053, "protocol": "dokodemo-door",
-			"settings":       map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": dnsMode}},
+			"settings": map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true},
+			"streamSettings": map[string]any{
+				"sockopt": map[string]any{
+					"tproxy":         dnsMode,
+					"domainStrategy": "UseIPv4",
+				},
+			},
 		})
 	}
 	doc["inbounds"] = inbounds
