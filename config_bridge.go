@@ -582,8 +582,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	dnsServers := []any{
-		map[string]any{"address": "tls://1.1.1.1:853"},
-		map[string]any{"address": "https://1.1.1.1/dns-query"},
+		map[string]any{"address": "https://1.1.1.1"},
+		map[string]any{"address": "https://dns.google"},
 		map[string]any{"address": "tcp://8.8.8.8:53"},
 	}
 	if len(outboundDomains) > 0 {
@@ -822,10 +822,10 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				hasDnsIn = true
 				m["tag"] = "dns-in"
 				m["protocol"] = "dokodemo-door"
-				m["listen"] = tproxyListen
+				m["listen"] = "0.0.0.0"
 				m["port"] = 1053
 				m["settings"] = map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true}
-				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
+				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "redirect"}}
 			}
 			if t == "mixed-in" || int(p) == mixedPort {
 				hasMixedIn = true
@@ -868,9 +868,9 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	if !hasDnsIn {
 		inbounds = append(inbounds, map[string]any{
-			"tag": "dns-in", "listen": tproxyListen, "port": 1053, "protocol": "dokodemo-door",
+			"tag": "dns-in", "listen": "0.0.0.0", "port": 1053, "protocol": "dokodemo-door",
 			"settings":       map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
+			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "redirect"}},
 		})
 	}
 	doc["inbounds"] = inbounds
@@ -939,13 +939,13 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	sysPol["statsOutboundUplink"] = true
 	sysPol["statsOutboundDownlink"] = true
+	routing["domainStrategy"] = "IPIfNonMatch"	
 	policy["levels"] = map[string]any{
 		"0": map[string]any{
-			"handshake":    4,
+			"handshake":    8,
 			"connIdle":     30,
 			"uplinkOnly":   2,
 			"downlinkOnly": 5,
-			"bufferSize":   64,
 		},
 	}
 
@@ -981,9 +981,10 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 
 	// DNS internal DoT/DoH/TCP resolver dilewatkan ke proxy pilihan
 	dohDnsRule := map[string]any{
-		"type":       "field",
-		"inboundTag": []string{"dns-internal"},
-		"ip":         []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
+		"type":        "field",
+		"inboundTag":  []string{"dns-internal"},
+		"ip":          []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
+		"outboundTag": "direct",
 	}
 	applyGroupTarget(dohDnsRule, pChoice, pChoice, hasBalancer, firstProxy)
 	prefixRules = append(prefixRules, dohDnsRule)
