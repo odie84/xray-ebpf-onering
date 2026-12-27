@@ -24,7 +24,7 @@ struct config {
     __u32 bypass_mark;
     __u32 tproxy_mark;
     __u32 lo_ifindex;
-    __u32 lan_ip; // IP IPv4 br-lan (network byte order), misal 10.10.10.1
+    __u32 lan_ip;
 };
 
 struct nat_key {
@@ -91,16 +91,22 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
 
     struct iphdr *iph = (void *)(eth + 1);
     if ((void *)(iph + 1) > data_end) return TC_ACT_OK;
-    if (iph->ihl != 5) return TC_ACT_OK; // Standard 20-byte IPv4 header
-    if (iph->protocol != IPPROTO_TCP && iph->protocol != IPPROTO_UDP) return TC_ACT_OK;
+    if (iph->ihl != 5) return TC_ACT_OK;
+
+    // Simpan semua field header ke variabel lokal SEBELUM memodifikasi packet!
+    __u8 proto = iph->protocol;
+    if (proto != IPPROTO_TCP && proto != IPPROTO_UDP) return TC_ACT_OK;
 
     __u32 idx = 0;
     struct config *cfg = bpf_map_lookup_elem(&cfg_map, &idx);
     if (!cfg || cfg->lan_ip == 0) return TC_ACT_OK;
     if (skb->mark == cfg->bypass_mark) return TC_ACT_OK;
 
+    __u32 old_saddr = iph->saddr;
+    __u32 old_daddr = iph->daddr;
     __u16 sport = 0, dport = 0;
-    if (iph->protocol == IPPROTO_TCP) {
+
+    if (proto == IPPROTO_TCP) {
         struct tcphdr *tcph = (void *)(iph + 1);
         if ((void *)(tcph + 1) > data_end) return TC_ACT_OK;
         sport = tcph->source;
@@ -113,22 +119,19 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
         dport = udph->dest;
     }
 
-    // Lewati trafik lokal LAN (kecuali DNS port 53)
-    int is_fake = is_fakeip_ipv4(iph->daddr);
-    if (!is_fake && is_private_ipv4(iph->daddr)) {
+    int is_fake = is_fakeip_ipv4(old_daddr);
+    if (!is_fake && is_private_ipv4(old_daddr)) {
         if (dport != bpf_htons(53)) return TC_ACT_OK;
     }
 
     __u16 target_port_be = (dport == bpf_htons(53)) ? bpf_htons(cfg->dns_port) : bpf_htons(cfg->tproxy_port);
     __u32 new_daddr = cfg->lan_ip;
-    __u32 old_daddr = iph->daddr;
     __u16 old_dport = dport;
 
-    // Simpan koneksi asli untuk reverse SNAT saat paket balasan keluar
     struct nat_key key = {
-        .client_ip = iph->saddr,
+        .client_ip = old_saddr,
         .client_port = sport,
-        .proto = iph->protocol,
+        .proto = proto,
     };
     struct nat_val val = {
         .orig_dst_ip = old_daddr,
@@ -143,8 +146,8 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     bpf_l3_csum_replace(skb, l3_csum_off, old_daddr, new_daddr, sizeof(new_daddr));
     bpf_skb_store_bytes(skb, daddr_off, &new_daddr, sizeof(new_daddr), 0);
 
-    // Update L4 dport + L4 checksum
-    if (iph->protocol == IPPROTO_TCP) {
+    // Gunakan variabel lokal `proto` (bukan `iph->protocol` yang sudah invalid!)
+    if (proto == IPPROTO_TCP) {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, check);
         __u32 dport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, dest);
         bpf_l4_csum_replace(skb, l4_csum_off, old_daddr, new_daddr, BPF_F_PSEUDO_HDR | sizeof(new_daddr));
@@ -174,14 +177,19 @@ int tcx_lan_egress(struct __sk_buff *skb) {
     struct iphdr *iph = (void *)(eth + 1);
     if ((void *)(iph + 1) > data_end) return TC_ACT_OK;
     if (iph->ihl != 5) return TC_ACT_OK;
-    if (iph->protocol != IPPROTO_TCP && iph->protocol != IPPROTO_UDP) return TC_ACT_OK;
+
+    __u8 proto = iph->protocol;
+    if (proto != IPPROTO_TCP && proto != IPPROTO_UDP) return TC_ACT_OK;
 
     __u32 idx = 0;
     struct config *cfg = bpf_map_lookup_elem(&cfg_map, &idx);
     if (!cfg || iph->saddr != cfg->lan_ip) return TC_ACT_OK;
 
+    __u32 old_saddr = iph->saddr;
+    __u32 client_ip = iph->daddr;
     __u16 sport = 0, dport = 0;
-    if (iph->protocol == IPPROTO_TCP) {
+
+    if (proto == IPPROTO_TCP) {
         struct tcphdr *tcph = (void *)(iph + 1);
         if ((void *)(tcph + 1) > data_end) return TC_ACT_OK;
         sport = tcph->source;
@@ -198,14 +206,13 @@ int tcx_lan_egress(struct __sk_buff *skb) {
     }
 
     struct nat_key key = {
-        .client_ip = iph->daddr,
+        .client_ip = client_ip,
         .client_port = dport,
-        .proto = iph->protocol,
+        .proto = proto,
     };
     struct nat_val *val = bpf_map_lookup_elem(&nat_map, &key);
     if (!val) return TC_ACT_OK;
 
-    __u32 old_saddr = iph->saddr;
     __u32 new_saddr = val->orig_dst_ip;
     __u16 old_sport = sport;
     __u16 new_sport = val->orig_dst_port;
@@ -215,7 +222,8 @@ int tcx_lan_egress(struct __sk_buff *skb) {
     bpf_l3_csum_replace(skb, l3_csum_off, old_saddr, new_saddr, sizeof(new_saddr));
     bpf_skb_store_bytes(skb, saddr_off, &new_saddr, sizeof(new_saddr), 0);
 
-    if (iph->protocol == IPPROTO_TCP) {
+    // Gunakan variabel lokal `proto` (bukan `iph->protocol` yang sudah invalid!)
+    if (proto == IPPROTO_TCP) {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, check);
         __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, source);
         bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
