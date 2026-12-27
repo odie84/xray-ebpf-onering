@@ -806,17 +806,13 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			if t == "api" {
 				hasApiIn = true
 			}
-			if t == "tproxy-in" || int(p) == tproxyPort {
+						if t == "tproxy-in" || int(p) == tproxyPort {
 				hasTproxyIn = true
 				m["protocol"] = "dokodemo-door"
 				m["listen"] = tproxyListen
 				m["port"] = tproxyPort
 				m["settings"] = map[string]any{"network": "tcp,udp", "followRedirect": true}
-				m["streamSettings"] = map[string]any{
-					"sockopt": map[string]any{
-						"tproxy":         "tproxy"
-					},
-				}
+				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
 			}
 			if t == "redir-in" || int(p) == redirPort {
 				hasRedirIn = true
@@ -833,11 +829,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				m["listen"] = dnsListen
 				m["port"] = 1053
 				m["settings"] = map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true}
-				m["streamSettings"] = map[string]any{
-					"sockopt": map[string]any{
-						"tproxy":         dnsMode
-					},
-				}
+				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": dnsMode}}
 			}
 			if t == "mixed-in" || int(p) == mixedPort {
 				hasMixedIn = true
@@ -857,20 +849,21 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	if !hasTproxyIn {
 		inbounds = append(inbounds, map[string]any{
-			"tag": "tproxy-in", "listen": tproxyListen, "port": tproxyPort, "protocol": "dokodemo-door",
-			"settings": map[string]any{"network": "tcp,udp", "followRedirect": true},
-			"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
-			"streamSettings": map[string]any{
-				"sockopt": map[string]any{
-					"tproxy":         "tproxy",
-					"domainStrategy": "UseIPv4",
-				},
-			},
+			"tag":            "tproxy-in",
+			"listen":         tproxyListen,
+			"port":           tproxyPort,
+			"protocol":       "dokodemo-door",
+			"settings":       map[string]any{"network": "tcp,udp", "followRedirect": true},
+			"sniffing":       map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
+			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
 		})
 	}
 	if !hasRedirIn {
 		inbounds = append(inbounds, map[string]any{
-			"tag": "redir-in", "listen": "0.0.0.0", "port": redirPort, "protocol": "dokodemo-door",
+			"tag":            "redir-in",
+			"listen":         "0.0.0.0",
+			"port":           redirPort,
+			"protocol":       "dokodemo-door",
 			"settings":       map[string]any{"network": "tcp", "followRedirect": true},
 			"sniffing":       map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
 			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "redirect"}},
@@ -878,21 +871,22 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	if !hasMixedIn {
 		inbounds = append(inbounds, map[string]any{
-			"tag": "mixed-in", "listen": "0.0.0.0", "port": mixedPort, "protocol": "mixed",
+			"tag":      "mixed-in",
+			"listen":   "0.0.0.0",
+			"port":     mixedPort,
+			"protocol": "mixed",
 			"settings": map[string]any{"auth": "noauth", "udp": true},
 			"sniffing": map[string]any{"enabled": true, "destOverride": []string{"http", "tls", "quic"}},
 		})
 	}
 	if !hasDnsIn {
 		inbounds = append(inbounds, map[string]any{
-			"tag": "dns-in", "listen": dnsListen, "port": 1053, "protocol": "dokodemo-door",
-			"settings": map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true},
-			"streamSettings": map[string]any{
-				"sockopt": map[string]any{
-					"tproxy":         dnsMode,
-					"domainStrategy": "UseIPv4",
-				},
-			},
+			"tag":            "dns-in",
+			"listen":         dnsListen,
+			"port":           1053,
+			"protocol":       "dokodemo-door",
+			"settings":       map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true},
+			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": dnsMode}},
 		})
 	}
 	doc["inbounds"] = inbounds
