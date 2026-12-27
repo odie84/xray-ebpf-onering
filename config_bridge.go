@@ -771,12 +771,16 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 
 	isEbpf := strings.Contains(strings.ToLower(filepath.Base(os.Args[0])), "ebpf") || os.Getenv("XRAY_EBPF") == "1"
 	tproxyListen := "127.0.0.1"
+	dnsListen := "0.0.0.0"
+	dnsMode := "redirect"
 
 	dnsListen := "0.0.0.0"
 	dnsMode := "redirect"
 	if isEbpf {
-		tproxyListen = "0.0.0.0"
-		dnsListen = "0.0.0.0"
+		lanIf, _, _ := readNativeEbpfParams()
+		lanIPStr := getInterfaceIPv4(lanIf).String() // Otomatis menghasilkan "10.10.10.1" -> socket AF_INET murni!
+		tproxyListen = lanIPStr
+		dnsListen = lanIPStr
 		dnsMode = "tproxy"
 	}
 
