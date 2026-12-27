@@ -1,7 +1,6 @@
 //go:build ignore
 #include <linux/bpf.h>
 #include <linux/if_ether.h>
-#include <linux/if_packet.h>
 #include <linux/ip.h>
 #include <linux/in.h>
 #include <linux/tcp.h>
@@ -16,12 +15,6 @@
 #ifndef SO_MARK
 #define SO_MARK 36
 #endif
-#ifndef BPF_F_CURRENT_NETNS
-#define BPF_F_CURRENT_NETNS (-1L)
-#endif
-#ifndef BPF_SK_LOOKUP_F_REPLACE
-#define BPF_SK_LOOKUP_F_REPLACE (1U << 0)
-#endif
 
 char LICENSE[] SEC("license") = "GPL";
 
@@ -31,7 +24,20 @@ struct config {
     __u32 bypass_mark;
     __u32 tproxy_mark;
     __u32 lo_ifindex;
-    __u32 lan_ip; // IP IPv4 br-lan (network byte order)
+    __u32 lan_ip; // IP IPv4 br-lan (network byte order), misal 10.10.10.1
+};
+
+struct nat_key {
+    __u32 client_ip;
+    __u16 client_port;
+    __u8  proto;
+    __u8  pad;
+};
+
+struct nat_val {
+    __u32 orig_dst_ip;
+    __u16 orig_dst_port;
+    __u16 proxy_port;
 };
 
 struct {
@@ -47,6 +53,13 @@ struct {
     __type(key, __u32);
     __type(value, __u8);
 } bypass_pid_map SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_LRU_HASH);
+    __uint(max_entries, 16384);
+    __type(key, struct nat_key);
+    __type(value, struct nat_val);
+} nat_map SEC(".maps");
 
 static __always_inline int is_private_ipv4(__u32 ip_be) {
     __u32 ip = bpf_ntohl(ip_be);
@@ -65,71 +78,7 @@ static __always_inline int is_fakeip_ipv4(__u32 ip_be) {
     return (ip & 0xFFFE0000) == 0xC6120000; // 198.18.0.0/15
 }
 
-static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph, void *data_end, struct config *cfg) {
-    if (iph->protocol != IPPROTO_TCP && iph->protocol != IPPROTO_UDP) {
-        return TC_ACT_OK;
-    }
-
-    void *l4 = (void *)iph + (iph->ihl * 4);
-    __u16 sport = 0, dport = 0;
-
-    if (iph->protocol == IPPROTO_TCP) {
-        struct tcphdr *tcph = l4;
-        if ((void *)(tcph + 1) > data_end) return TC_ACT_OK;
-        sport = tcph->source;
-        dport = tcph->dest;
-    } else {
-        struct udphdr *udph = l4;
-        if ((void *)(udph + 1) > data_end) return TC_ACT_OK;
-        if (udph->dest == bpf_htons(443)) return TC_ACT_SHOT;
-        sport = udph->source;
-        dport = udph->dest;
-    }
-
-    int is_fake = is_fakeip_ipv4(iph->daddr);
-    if (!is_fake && is_private_ipv4(iph->daddr)) {
-        if (dport != bpf_htons(53)) return TC_ACT_OK;
-    }
-
-    __u16 target_port = (dport == bpf_htons(53)) ? cfg->dns_port : cfg->tproxy_port;
-
-    struct bpf_sock_tuple tuple = {};
-    tuple.ipv4.saddr = iph->saddr;
-    tuple.ipv4.sport = sport;
-
-    if (iph->protocol == IPPROTO_TCP) {
-        // 1. Cari established socket TCP IPv4
-        tuple.ipv4.daddr = iph->daddr;
-        tuple.ipv4.dport = dport;
-        struct bpf_sock *sk_est = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
-        if (sk_est) {
-            bpf_sk_assign(skb, sk_est, BPF_SK_LOOKUP_F_REPLACE);
-            bpf_sk_release(sk_est);
-            return TC_ACT_OK;
-        }
-
-        // 2. Paket SYN pertama: cari listener AF_INET murni pada lan_ip (misal 10.10.10.1:9898)
-        tuple.ipv4.daddr = cfg->lan_ip;
-        tuple.ipv4.dport = bpf_htons(target_port);
-        struct bpf_sock *sk_lis = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
-        if (sk_lis) {
-            bpf_sk_assign(skb, sk_lis, BPF_SK_LOOKUP_F_REPLACE);
-            bpf_sk_release(sk_lis);
-        }
-        return TC_ACT_OK;
-    } else {
-        // UDP: cari listener AF_INET murni pada lan_ip (misal 10.10.10.1:9898 atau 1053)
-        tuple.ipv4.daddr = cfg->lan_ip;
-        tuple.ipv4.dport = bpf_htons(target_port);
-        struct bpf_sock *sk_udp = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
-        if (sk_udp) {
-            bpf_sk_assign(skb, sk_udp, BPF_SK_LOOKUP_F_REPLACE);
-            bpf_sk_release(sk_udp);
-        }
-        return TC_ACT_OK;
-    }
-}
-
+// 1. INGRESS di br-lan: Ubah tujuan paket (DNAT) ke lan_ip:proxy_port
 SEC("tc")
 int tcx_lan_ingress(struct __sk_buff *skb) {
     void *data_end = (void *)(long)skb->data_end;
@@ -137,33 +86,86 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
 
     struct ethhdr *eth = data;
     if ((void *)(eth + 1) > data_end) return TC_ACT_OK;
-
     if (eth->h_proto == bpf_htons(ETH_P_IPV6)) return TC_ACT_SHOT;
     if (eth->h_proto != bpf_htons(ETH_P_IP)) return TC_ACT_OK;
 
     struct iphdr *iph = (void *)(eth + 1);
     if ((void *)(iph + 1) > data_end) return TC_ACT_OK;
-    if (iph->ihl < 5) return TC_ACT_OK;
+    if (iph->ihl != 5) return TC_ACT_OK; // Standard 20-byte IPv4 header
+    if (iph->protocol != IPPROTO_TCP && iph->protocol != IPPROTO_UDP) return TC_ACT_OK;
 
     __u32 idx = 0;
     struct config *cfg = bpf_map_lookup_elem(&cfg_map, &idx);
-    if (!cfg) return TC_ACT_OK;
-
+    if (!cfg || cfg->lan_ip == 0) return TC_ACT_OK;
     if (skb->mark == cfg->bypass_mark) return TC_ACT_OK;
 
-    return do_sk_assign(skb, iph, data_end, cfg);
+    __u16 sport = 0, dport = 0;
+    if (iph->protocol == IPPROTO_TCP) {
+        struct tcphdr *tcph = (void *)(iph + 1);
+        if ((void *)(tcph + 1) > data_end) return TC_ACT_OK;
+        sport = tcph->source;
+        dport = tcph->dest;
+    } else {
+        struct udphdr *udph = (void *)(iph + 1);
+        if ((void *)(udph + 1) > data_end) return TC_ACT_OK;
+        if (udph->dest == bpf_htons(443)) return TC_ACT_SHOT; // Blokir QUIC
+        sport = udph->source;
+        dport = udph->dest;
+    }
+
+    // Lewati trafik lokal LAN (kecuali DNS port 53)
+    int is_fake = is_fakeip_ipv4(iph->daddr);
+    if (!is_fake && is_private_ipv4(iph->daddr)) {
+        if (dport != bpf_htons(53)) return TC_ACT_OK;
+    }
+
+    __u16 target_port_be = (dport == bpf_htons(53)) ? bpf_htons(cfg->dns_port) : bpf_htons(cfg->tproxy_port);
+    __u32 new_daddr = cfg->lan_ip;
+    __u32 old_daddr = iph->daddr;
+    __u16 old_dport = dport;
+
+    // Simpan koneksi asli untuk reverse SNAT saat paket balasan keluar
+    struct nat_key key = {
+        .client_ip = iph->saddr,
+        .client_port = sport,
+        .proto = iph->protocol,
+    };
+    struct nat_val val = {
+        .orig_dst_ip = old_daddr,
+        .orig_dst_port = old_dport,
+        .proxy_port = target_port_be,
+    };
+    bpf_map_update_elem(&nat_map, &key, &val, BPF_ANY);
+
+    // Update IPv4 daddr + L3 checksum
+    __u32 l3_csum_off = sizeof(struct ethhdr) + offsetof(struct iphdr, check);
+    __u32 daddr_off   = sizeof(struct ethhdr) + offsetof(struct iphdr, daddr);
+    bpf_l3_csum_replace(skb, l3_csum_off, old_daddr, new_daddr, sizeof(new_daddr));
+    bpf_skb_store_bytes(skb, daddr_off, &new_daddr, sizeof(new_daddr), 0);
+
+    // Update L4 dport + L4 checksum
+    if (iph->protocol == IPPROTO_TCP) {
+        __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, check);
+        __u32 dport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, dest);
+        bpf_l4_csum_replace(skb, l4_csum_off, old_daddr, new_daddr, BPF_F_PSEUDO_HDR | sizeof(new_daddr));
+        bpf_l4_csum_replace(skb, l4_csum_off, old_dport, target_port_be, sizeof(target_port_be));
+        bpf_skb_store_bytes(skb, dport_off, &target_port_be, sizeof(target_port_be), 0);
+    } else {
+        __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, check);
+        __u32 dport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, dest);
+        bpf_l4_csum_replace(skb, l4_csum_off, old_daddr, new_daddr, BPF_F_PSEUDO_HDR | sizeof(new_daddr));
+        bpf_l4_csum_replace(skb, l4_csum_off, old_dport, target_port_be, sizeof(target_port_be));
+        bpf_skb_store_bytes(skb, dport_off, &target_port_be, sizeof(target_port_be), 0);
+    }
+
+    return TC_ACT_OK;
 }
 
+// 2. EGRESS di br-lan: Kembalikan alamat sumber paket balasan dari Xray ke orig_dst_ip:orig_dst_port
 SEC("tc")
-int tcx_lo_ingress(struct __sk_buff *skb) {
+int tcx_lan_egress(struct __sk_buff *skb) {
     void *data_end = (void *)(long)skb->data_end;
     void *data = (void *)(long)skb->data;
-
-    __u32 idx = 0;
-    struct config *cfg = bpf_map_lookup_elem(&cfg_map, &idx);
-    if (!cfg) return TC_ACT_OK;
-
-    if (skb->mark != cfg->tproxy_mark) return TC_ACT_OK;
 
     struct ethhdr *eth = data;
     if ((void *)(eth + 1) > data_end) return TC_ACT_OK;
@@ -171,11 +173,66 @@ int tcx_lo_ingress(struct __sk_buff *skb) {
 
     struct iphdr *iph = (void *)(eth + 1);
     if ((void *)(iph + 1) > data_end) return TC_ACT_OK;
-    if (iph->ihl < 5) return TC_ACT_OK;
+    if (iph->ihl != 5) return TC_ACT_OK;
+    if (iph->protocol != IPPROTO_TCP && iph->protocol != IPPROTO_UDP) return TC_ACT_OK;
 
-    return do_sk_assign(skb, iph, data_end, cfg);
+    __u32 idx = 0;
+    struct config *cfg = bpf_map_lookup_elem(&cfg_map, &idx);
+    if (!cfg || iph->saddr != cfg->lan_ip) return TC_ACT_OK;
+
+    __u16 sport = 0, dport = 0;
+    if (iph->protocol == IPPROTO_TCP) {
+        struct tcphdr *tcph = (void *)(iph + 1);
+        if ((void *)(tcph + 1) > data_end) return TC_ACT_OK;
+        sport = tcph->source;
+        dport = tcph->dest;
+    } else {
+        struct udphdr *udph = (void *)(iph + 1);
+        if ((void *)(udph + 1) > data_end) return TC_ACT_OK;
+        sport = udph->source;
+        dport = udph->dest;
+    }
+
+    if (sport != bpf_htons(cfg->tproxy_port) && sport != bpf_htons(cfg->dns_port)) {
+        return TC_ACT_OK;
+    }
+
+    struct nat_key key = {
+        .client_ip = iph->daddr,
+        .client_port = dport,
+        .proto = iph->protocol,
+    };
+    struct nat_val *val = bpf_map_lookup_elem(&nat_map, &key);
+    if (!val) return TC_ACT_OK;
+
+    __u32 old_saddr = iph->saddr;
+    __u32 new_saddr = val->orig_dst_ip;
+    __u16 old_sport = sport;
+    __u16 new_sport = val->orig_dst_port;
+
+    __u32 l3_csum_off = sizeof(struct ethhdr) + offsetof(struct iphdr, check);
+    __u32 saddr_off   = sizeof(struct ethhdr) + offsetof(struct iphdr, saddr);
+    bpf_l3_csum_replace(skb, l3_csum_off, old_saddr, new_saddr, sizeof(new_saddr));
+    bpf_skb_store_bytes(skb, saddr_off, &new_saddr, sizeof(new_saddr), 0);
+
+    if (iph->protocol == IPPROTO_TCP) {
+        __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, check);
+        __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, source);
+        bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
+        bpf_l4_csum_replace(skb, l4_csum_off, old_sport, new_sport, sizeof(new_sport));
+        bpf_skb_store_bytes(skb, sport_off, &new_sport, sizeof(new_sport), 0);
+    } else {
+        __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, check);
+        __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, source);
+        bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
+        bpf_l4_csum_replace(skb, l4_csum_off, old_sport, new_sport, sizeof(new_sport));
+        bpf_skb_store_bytes(skb, sport_off, &new_sport, sizeof(new_sport), 0);
+    }
+
+    return TC_ACT_OK;
 }
 
+// 3. CGROUP CONNECT4: Belokkan koneksi keluar lokal router langsung ke lan_ip:tproxy_port
 SEC("cgroup/connect4")
 int cg_connect4(struct bpf_sock_addr *ctx) {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
@@ -184,7 +241,7 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
 
     __u32 idx = 0;
     struct config *cfg = bpf_map_lookup_elem(&cfg_map, &idx);
-    if (!cfg) return 1;
+    if (!cfg || cfg->lan_ip == 0) return 1;
 
     struct bpf_sock *sk = ctx->sk;
     if (sk && sk->mark == cfg->bypass_mark) return 1;
@@ -193,11 +250,13 @@ int cg_connect4(struct bpf_sock_addr *ctx) {
         if (ctx->user_port != bpf_htons(53)) return 1;
     }
 
-    __u32 mark = cfg->tproxy_mark;
-    bpf_setsockopt(ctx, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
+    __u16 target_port = (ctx->user_port == bpf_htons(53)) ? cfg->dns_port : cfg->tproxy_port;
+    ctx->user_ip4 = cfg->lan_ip;
+    ctx->user_port = bpf_htons(target_port);
     return 1;
 }
 
+// 4. CGROUP SENDMSG4: Belokkan paket UDP lokal router langsung ke lan_ip:tproxy_port/dns_port
 SEC("cgroup/sendmsg4")
 int cg_sendmsg4(struct bpf_sock_addr *ctx) {
     __u32 pid = bpf_get_current_pid_tgid() >> 32;
@@ -206,7 +265,7 @@ int cg_sendmsg4(struct bpf_sock_addr *ctx) {
 
     __u32 idx = 0;
     struct config *cfg = bpf_map_lookup_elem(&cfg_map, &idx);
-    if (!cfg) return 1;
+    if (!cfg || cfg->lan_ip == 0) return 1;
 
     struct bpf_sock *sk = ctx->sk;
     if (sk && sk->mark == cfg->bypass_mark) return 1;
@@ -215,7 +274,8 @@ int cg_sendmsg4(struct bpf_sock_addr *ctx) {
         if (ctx->user_port != bpf_htons(53)) return 1;
     }
 
-    __u32 mark = cfg->tproxy_mark;
-    bpf_setsockopt(ctx, SOL_SOCKET, SO_MARK, &mark, sizeof(mark));
+    __u16 target_port = (ctx->user_port == bpf_htons(53)) ? cfg->dns_port : cfg->tproxy_port;
+    ctx->user_ip4 = cfg->lan_ip;
+    ctx->user_port = bpf_htons(target_port);
     return 1;
 }
