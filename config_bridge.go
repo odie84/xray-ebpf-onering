@@ -777,7 +777,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	dnsListen := "0.0.0.0"
 	dnsMode := "redirect"
 	if isEbpf {
-		lanIf, _, _ := readNativeEbpfParams()
+		ebpfLanIf, _, _ := readNativeEbpfParams()
 		lanIPStr := getInterfaceIPv4(lanIf).String() // Otomatis menghasilkan "10.10.10.1" -> socket AF_INET murni!
 		tproxyListen = lanIPStr
 		dnsListen = lanIPStr
