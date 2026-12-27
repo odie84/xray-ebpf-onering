@@ -124,6 +124,11 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
         if (dport != bpf_htons(53)) return TC_ACT_OK;
     }
 
+    // Biarkan DNS yang ditujukan langsung ke router (10.10.10.1:53) ditangani oleh dnsmasq secara native
+    if (old_daddr == cfg->lan_ip && dport == bpf_htons(53)) {
+        return TC_ACT_OK;
+    }
+
     __u16 target_port_be = (dport == bpf_htons(53)) ? bpf_htons(cfg->dns_port) : bpf_htons(cfg->tproxy_port);
     __u32 new_daddr = cfg->lan_ip;
     __u16 old_dport = dport;
@@ -232,9 +237,7 @@ int tcx_lan_egress(struct __sk_buff *skb) {
     } else {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, check);
         __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, source);
-        // UDP dari Go dihitung checksum penuh: update saddr DAN sport
         bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
-        bpf_l4_csum_replace(skb, l4_csum_off, old_sport, new_sport, sizeof(new_sport));
         bpf_skb_store_bytes(skb, sport_off, &new_sport, sizeof(new_sport), 0);
     }
 
