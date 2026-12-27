@@ -150,17 +150,16 @@ int tcx_lan_ingress(struct __sk_buff *skb) {
     if (proto == IPPROTO_TCP) {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, check);
         __u32 dport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, dest);
-        bpf_l4_csum_replace(skb, l4_csum_off, old_daddr, new_daddr, BPF_F_PSEUDO_HDR | sizeof(new_daddr));
+        bpf_l4_csum_replace(skb, l4_csum_off, old_daddr, new_daddr, sizeof(new_daddr));
         bpf_l4_csum_replace(skb, l4_csum_off, old_dport, target_port_be, sizeof(target_port_be));
         bpf_skb_store_bytes(skb, dport_off, &target_port_be, sizeof(target_port_be), 0);
     } else {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, check);
         __u32 dport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, dest);
-        bpf_l4_csum_replace(skb, l4_csum_off, old_daddr, new_daddr, BPF_F_PSEUDO_HDR | sizeof(new_daddr));
+        bpf_l4_csum_replace(skb, l4_csum_off, old_daddr, new_daddr, sizeof(new_daddr));
         bpf_l4_csum_replace(skb, l4_csum_off, old_dport, target_port_be, sizeof(target_port_be));
         bpf_skb_store_bytes(skb, dport_off, &target_port_be, sizeof(target_port_be), 0);
     }
-
     return TC_ACT_OK;
 }
 
@@ -226,17 +225,16 @@ int tcx_lan_egress(struct __sk_buff *skb) {
     if (proto == IPPROTO_TCP) {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, check);
         __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct tcphdr, source);
-        bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
+        bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, sizeof(new_saddr));
         bpf_l4_csum_replace(skb, l4_csum_off, old_sport, new_sport, sizeof(new_sport));
         bpf_skb_store_bytes(skb, sport_off, &new_sport, sizeof(new_sport), 0);
     } else {
         __u32 l4_csum_off = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, check);
         __u32 sport_off   = sizeof(struct ethhdr) + sizeof(struct iphdr) + offsetof(struct udphdr, source);
-        bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, BPF_F_PSEUDO_HDR | sizeof(new_saddr));
+        bpf_l4_csum_replace(skb, l4_csum_off, old_saddr, new_saddr, sizeof(new_saddr));
         bpf_l4_csum_replace(skb, l4_csum_off, old_sport, new_sport, sizeof(new_sport));
         bpf_skb_store_bytes(skb, sport_off, &new_sport, sizeof(new_sport), 0);
     }
-
     return TC_ACT_OK;
 }
 
