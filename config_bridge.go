@@ -253,6 +253,8 @@ func injectMark666(m map[string]any) {
 	}
 	sockopt["mark"] = 666
 	sockopt["domainStrategy"] = "UseIPv4"
+	sockopt["tcpNoDelay"] = true
+	sockopt["tcpKeepAliveInterval"] = 15
 }
 
 func classifyRuleGroup(rm map[string]any) string {
@@ -914,6 +916,15 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	sysPol["statsOutboundUplink"] = true
 	sysPol["statsOutboundDownlink"] = true
+	policy["levels"] = map[string]any{
+		"0": map[string]any{
+			"handshake":    4,
+			"connIdle":     30,
+			"uplinkOnly":   2,
+			"downlinkOnly": 5,
+			"bufferSize":   64,
+		},
+	}
 
 	 directDnsRule := map[string]any{
  		"type":        "field",
@@ -938,6 +949,12 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		"type":        "field",
 		"inboundTag":  []string{"api"},
 		"outboundTag": "api",
+	}
+	quicBlockRule := map[string]any{
+		"type":        "field",
+		"network":     "udp",
+		"port":        443,
+		"outboundTag": "block",
 	}
 
 	hasApiRule := false
