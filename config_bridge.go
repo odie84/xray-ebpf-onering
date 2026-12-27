@@ -1020,7 +1020,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		"type":        "field",
 		"inboundTag":  []string{"dns-internal"},
 		"ip":          []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
-		"outboundTag": "direct",
+		//"outboundTag": "direct",
 	}
 	applyGroupTarget(dohDnsRule, pChoice, pChoice, hasBalancer, firstProxy)
 	prefixRules = append(prefixRules, dohDnsRule)
