@@ -26,6 +26,7 @@ type bpfConfig struct {
 	DnsPort    uint16
 	BypassMark uint32
 	TproxyMark uint32
+	LoIfindex  uint32
 }
 
 var (
@@ -107,11 +108,16 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 	bpfColl = coll
 	bpfMu.Unlock()
 
+	var loIdx uint32
+	if loIf, err := net.InterfaceByName("lo"); err == nil {
+		loIdx = uint32(loIf.Index)
+	}
 	cfg := bpfConfig{
 		TproxyPort: uint16(tproxyPort),
 		DnsPort:    uint16(dnsPort),
 		BypassMark: 666,
 		TproxyMark: 0x1000000,
+		LoIfindex:  loIdx,
 	}
 	var buf bytes.Buffer
 	_ = binary.Write(&buf, binary.LittleEndian, cfg)
