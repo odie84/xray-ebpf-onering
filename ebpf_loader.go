@@ -197,6 +197,9 @@ func startNativeEbpf(lanIf string, tproxyPort int, dnsPort int) error {
 				return
 			}
 			syncBypassPids()
+			if out, err := exec.Command("ip", "rule", "show", "pref", "90").Output(); err == nil && len(bytes.TrimSpace(out)) == 0 {
+				setupEbpfPolicyRouting()
+			}
 		}
 	}()
 
