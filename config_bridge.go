@@ -775,6 +775,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	dnsListen := "0.0.0.0"
 	dnsMode := "redirect"
 	if isEbpf {
+		tproxyListen = "0.0.0.0"
 		dnsListen = "0.0.0.0"
 		dnsMode = "tproxy"
 	}
