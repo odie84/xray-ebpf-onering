@@ -936,8 +936,11 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	if !hasBlockOut {
 		validObs = append(validObs, map[string]any{
+			"tag":      "block",
 			"protocol": "freedom",
-			"settings": map[string]any{"response": map[string]any{"type": "none"}},
+			"settings": map[string]any{
+				"response": map[string]any{"type": "none"},
+			},
 		})
 	}
 	if !hasDnsOut {
