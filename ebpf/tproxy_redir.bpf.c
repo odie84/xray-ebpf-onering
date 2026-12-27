@@ -101,9 +101,6 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
         if (sk_est) {
             bpf_sk_assign(skb, sk_est, 0);
             bpf_sk_release(sk_est);
-            if (ret == 0) {
-                skb->mark = cfg->tproxy_mark;
-            }
             return TC_ACT_OK;
         }
 
