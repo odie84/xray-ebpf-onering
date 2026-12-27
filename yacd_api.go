@@ -145,6 +145,9 @@ func syncXrayLive(newTag string, args []string) {
 	hasGamesRule = hasGm
 	cfgMu.Unlock()
 
+	if hotReloadRoutingLive(newCfg) {
+		return
+	}
 	_ = startManagedXray(args, newCfg)
 }
 
@@ -227,7 +230,6 @@ func probeOutboundDelay(ob OutboundInfo, testURL string) int {
 }
 
 func startAutoPingLoop() {
-	lastAutoTag := ""
 	runProbeAll := func() {
 		cfgMu.RLock()
 		obs := make([]OutboundInfo, len(outboundList))
@@ -239,7 +241,19 @@ func startAutoPingLoop() {
 			wg.Add(1)
 			go func(o OutboundInfo) {
 				defer wg.Done()
-				ms := probeOutboundDelay(o, "")
+				// Gunakan TCP/TLS dial langsung ke alamat server node agar tiap node terukur akurat
+				var ms int
+				if o.Address != "" && o.Port > 0 {
+					t0 := time.Now()
+					c, err := net.DialTimeout("tcp4", net.JoinHostPort(o.Address, strconv.Itoa(o.Port)), 3*time.Second)
+					if err == nil {
+						_ = c.Close()
+						ms = int(time.Since(t0).Milliseconds())
+						if ms <= 0 {
+							ms = 1
+						}
+					}
+				}
 				delayMu.Lock()
 				if ms > 0 {
 					delayMap[o.Tag] = ms
@@ -250,35 +264,12 @@ func startAutoPingLoop() {
 			}(ob)
 		}
 		wg.Wait()
-
-		var bestTag string
-		bestMs := 999999
-		delayMu.RLock()
-		for _, ob := range obs {
-			if ms, ok := delayMap[ob.Tag]; ok && ms > 0 && ms < bestMs {
-				bestMs = ms
-				bestTag = ob.Tag
-			}
-		}
-		delayMu.RUnlock()
-
-		groupMu.Lock()
-		isAuto := proxyNow == "AUTO" || proxyNow == ""
-		groupMu.Unlock()
-
-		if isAuto && bestTag != "" && bestTag != lastAutoTag {
-			firstRun := lastAutoTag == ""
-			lastAutoTag = bestTag
-			if !firstRun {
-				go syncXrayLive(bestTag, nil)
-			}
-		}
 	}
 
-	time.Sleep(1500 * time.Millisecond)
+	time.Sleep(2 * time.Second)
 	runProbeAll()
 
-	ticker := time.NewTicker(45 * time.Second)
+	ticker := time.NewTicker(60 * time.Second)
 	for range ticker.C {
 		runProbeAll()
 	}
