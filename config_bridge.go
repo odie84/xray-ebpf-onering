@@ -770,12 +770,11 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	isEbpf := strings.Contains(strings.ToLower(filepath.Base(os.Args[0])), "ebpf") || os.Getenv("XRAY_EBPF") == "1"
-	tproxyListen := "127.0.0.1"
+	tproxyListen := "0.0.0.0"
 
 	dnsListen := "0.0.0.0"
 	dnsMode := "redirect"
 	if isEbpf {
-		dnsListen = "127.0.0.1"
 		dnsMode = "tproxy"
 	}
 
