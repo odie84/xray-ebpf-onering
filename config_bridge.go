@@ -770,9 +770,13 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	isEbpf := strings.Contains(strings.ToLower(filepath.Base(os.Args[0])), "ebpf") || os.Getenv("XRAY_EBPF") == "1"
-	tproxyListen := "0.0.0.0"
+	tproxyListen := "127.0.0.1"
+
+	dnsListen := "0.0.0.0"
+	dnsMode := "redirect"
 	if isEbpf {
-		tproxyListen = "127.0.0.1"
+		dnsListen = "127.0.0.1"
+		dnsMode = "tproxy"
 	}
 
 	inbounds, _ := doc["inbounds"].([]any)
@@ -822,10 +826,10 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				hasDnsIn = true
 				m["tag"] = "dns-in"
 				m["protocol"] = "dokodemo-door"
-				m["listen"] = tproxyListen
+				m["listen"] = dnsListen
 				m["port"] = 1053
 				m["settings"] = map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true}
-				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}}
+				m["streamSettings"] = map[string]any{"sockopt": map[string]any{"tproxy": dnsMode}}
 			}
 			if t == "mixed-in" || int(p) == mixedPort {
 				hasMixedIn = true
@@ -868,9 +872,9 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	if !hasDnsIn {
 		inbounds = append(inbounds, map[string]any{
-			"tag": "dns-in", "listen": tproxyListen, "port": 1053, "protocol": "dokodemo-door",
+			"tag": "dns-in", "listen": dnsListen, "port": 1053, "protocol": "dokodemo-door",
 			"settings":       map[string]any{"address": "1.1.1.1", "port": 53, "network": "tcp,udp", "followRedirect": true},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
+			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": dnsMode}},
 		})
 	}
 	doc["inbounds"] = inbounds
