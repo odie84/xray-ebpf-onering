@@ -95,40 +95,22 @@ static __always_inline int do_sk_assign(struct __sk_buff *skb, struct iphdr *iph
     tuple.ipv4.sport = sport;
 
     if (iph->protocol == IPPROTO_TCP) {
-        // 1. Cari established socket IPv4
+        // 1. Cari established socket IPv4 (IP & port tujuan asli)
         tuple.ipv4.daddr = iph->daddr;
         tuple.ipv4.dport = dport;
         sk = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
 
-        // 2. Cari listener IPv4 0.0.0.0:target_port
+        // 2. Jika paket SYN pertama, cari listener IPv4 0.0.0.0:target_port
         if (!sk) {
             tuple.ipv4.daddr = 0;
             tuple.ipv4.dport = bpf_htons(target_port);
             sk = bpf_sk_lookup_tcp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
         }
-
-        // 3. Fallback cari listener dual-stack IPv6 (:::target_port)
-        if (!sk) {
-            struct bpf_sock_tuple tuple6 = {};
-            tuple6.ipv6.saddr[2] = bpf_htonl(0x0000ffff);
-            tuple6.ipv6.saddr[3] = iph->saddr;
-            tuple6.ipv6.sport = sport;
-            tuple6.ipv6.dport = bpf_htons(target_port);
-            sk = bpf_sk_lookup_tcp(skb, &tuple6, sizeof(tuple6.ipv6), BPF_F_CURRENT_NETNS, 0);
-        }
     } else {
+        // Listener UDP IPv4 0.0.0.0:target_port
         tuple.ipv4.daddr = 0;
         tuple.ipv4.dport = bpf_htons(target_port);
         sk = bpf_sk_lookup_udp(skb, &tuple, sizeof(tuple.ipv4), BPF_F_CURRENT_NETNS, 0);
-
-        if (!sk) {
-            struct bpf_sock_tuple tuple6 = {};
-            tuple6.ipv6.saddr[2] = bpf_htonl(0x0000ffff);
-            tuple6.ipv6.saddr[3] = iph->saddr;
-            tuple6.ipv6.sport = sport;
-            tuple6.ipv6.dport = bpf_htons(target_port);
-            sk = bpf_sk_lookup_udp(skb, &tuple6, sizeof(tuple6.ipv6), BPF_F_CURRENT_NETNS, 0);
-        }
     }
     return TC_ACT_OK;
 }
