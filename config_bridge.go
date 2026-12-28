@@ -343,11 +343,15 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	// 4. Inbounds Bersih (TProxy routeOnly: true + DNS 1053 non-redirect tanpa FakeIP)
-	tproxyPort, mixedPort := 9898, 7890
+	redirPort, tproxyPort, mixedPort := 9797, 9898, 7890
 	if rawIni, err := os.ReadFile("/etc/xbox/setting.ini"); err == nil {
 		for _, line := range strings.Split(string(rawIni), "\n") {
 			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "tproxy_port=") {
+			if strings.HasPrefix(line, "redir_port=") {
+				if v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(line, "redir_port="), `"' `)); err == nil && v > 0 {
+					redirPort = v
+				}
+			} else if strings.HasPrefix(line, "tproxy_port=") {
 				if v, err := strconv.Atoi(strings.Trim(strings.TrimPrefix(line, "tproxy_port="), `"' `)); err == nil && v > 0 {
 					tproxyPort = v
 				}
@@ -363,11 +367,12 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	tproxyListen, tproxySock := "127.0.0.1", "tproxy"
 	tproxySet := map[string]any{"network": "tcp,udp", "followRedirect": true}
 	if isEbpf {
+		// tcx_lan_ingress me-rewrite daddr ke lan_ip (10.10.10.1:9898) -> wajib 0.0.0.0, tproxy off, routeOnly false
 		tproxyListen, tproxySock = "0.0.0.0", "off"
-		tproxySet = map[string]any{"network": "tcp,udp", "followRedirect": false}
+		tproxySet = map[string]any{"address": "127.0.0.1", "port": 443, "network": "tcp,udp", "followRedirect": false}
 	}
 
-	doc["inbounds"] = []any{
+	inboundsList := []any{
 		map[string]any{
 			"tag":      "tproxy-in",
 			"listen":   tproxyListen,
@@ -405,6 +410,19 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			"settings": map[string]any{"address": "127.0.0.1"},
 		},
 	}
+	if isEbpf {
+		// cg_connect4 membelokkan TCP lokal router ke 127.0.0.1:9797
+		inboundsList = append(inboundsList, map[string]any{
+			"tag":            "redir-in",
+			"listen":         "127.0.0.1",
+			"port":           redirPort,
+			"protocol":       "dokodemo-door",
+			"settings":       map[string]any{"network": "tcp", "followRedirect": true},
+			"sniffing":       map[string]any{"enabled": true, "routeOnly": true, "destOverride": []string{"http", "tls", "quic"}},
+			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "redirect"}},
+		})
+	}
+	doc["inbounds"] = inboundsList
 
 	// 5. Pastikan outbound sistem lengkap
 	hasDir, hasBlk, hasDns := false, false, false
