@@ -145,9 +145,9 @@ func syncXrayLive(newTag string, args []string) {
 	hasGamesRule = hasGm
 	cfgMu.Unlock()
 
-	if hotReloadRoutingLive(newCfg) {
-		return
-	}
+	//if hotReloadRoutingLive(newCfg) {
+	//	return
+	//}
 	_ = startManagedXray(args, newCfg)
 }
 
