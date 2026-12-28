@@ -657,7 +657,11 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	if proxyNow == "" {
-		proxyNow = "AUTO"
+		if firstProxy != "" {
+			proxyNow = firstProxy
+		} else {
+			proxyNow = "AUTO"
+		}
 	}
 	if regionNow == "" {
 		regionNow = "Proxy"
