@@ -374,19 +374,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 
 	inboundsList := []any{
 		map[string]any{
-			"tag":      "tproxy-in",
-			"listen":   tproxyListen,
-			"port":     tproxyPort,
-			"protocol": "dokodemo-door",
-			"settings": tproxySet,
-			"sniffing": map[string]any{
-				"enabled":      true,
-				"routeOnly":    !isEbpf,
-				"destOverride": []string{"http", "tls", "quic"},
-			},
-			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": tproxySock}},
-		},
-		map[string]any{
 			"tag":            "dns-in",
 			"listen":         "0.0.0.0",
 			"port":           1053,
@@ -410,8 +397,21 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			"settings": map[string]any{"address": "127.0.0.1"},
 		},
 	}
-	if isEbpf {
-		// cg_connect4 membelokkan TCP lokal router ke 127.0.0.1:9797
+	if !isEbpf {
+		inboundsList = append(inboundsList, map[string]any{
+			"tag":      "tproxy-in",
+			"listen":   "127.0.0.1",
+			"port":     tproxyPort,
+			"protocol": "dokodemo-door",
+			"settings": map[string]any{"network": "tcp,udp", "followRedirect": true},
+			"sniffing": map[string]any{
+				"enabled":      true,
+				"routeOnly":    true,
+				"destOverride": []string{"http", "tls", "quic"},
+			},
+			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": "tproxy"}},
+		})
+	} else {
 		inboundsList = append(inboundsList, map[string]any{
 			"tag":            "redir-in",
 			"listen":         "127.0.0.1",
