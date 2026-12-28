@@ -570,17 +570,10 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		"cloudflare-dns.com": []string{"1.1.1.1", "1.0.0.1"},
 		"dns.google":         []string{"8.8.8.8", "8.8.4.4"},
 	}
-	for dom := range domainSet {
-		if resolvedIP := resolveViaWanDNS(dom, wanDNS); resolvedIP != "" {
-			hostsMap[dom] = resolvedIP
-		}
-	}
-
 	var outboundDomains []string
 	for dom := range domainSet {
 		outboundDomains = append(outboundDomains, "full:"+dom)
 	}
-
 	dnsServers := []any{
 		map[string]any{"address": "tls://1.1.1.1:853"},
 		map[string]any{"address": "https://dns.google" + "/dns-query"},
