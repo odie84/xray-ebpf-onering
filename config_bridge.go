@@ -935,16 +935,16 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	if !hasBlockOut {
 		validObs = append(validObs, map[string]any{
 			"tag":      "block",
-			"protocol": "freedom",
-			"settings": map[string]any{
-				"response": map[string]any{"type": "none"},
-			},
+			"protocol": "blackhole",
 		})
 	}
 	if !hasDnsOut {
 		dnsOb := map[string]any{
 			"tag":      "dns-out",
 			"protocol": "dns",
+			"settings": map[string]any{
+				"nonIPQuery": "reject",
+			},
 		}
 		injectMark666(dnsOb)
 		validObs = append(validObs, dnsOb)
@@ -975,13 +975,14 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 	sysPol["statsOutboundUplink"] = true
 	sysPol["statsOutboundDownlink"] = true
-	routing["domainStrategy"] = "AsIs"
+	routing["domainStrategy"] = "IPIfNonMatch"
 	policy["levels"] = map[string]any{
 		"0": map[string]any{
-			"handshake":    8,
+			"handshake":    4,
 			"connIdle":     30,
-			"uplinkOnly":   2,
-			"downlinkOnly": 5,
+			"uplinkOnly":   1,
+			"downlinkOnly": 2,
+			"bufferSize":   64,
 		},
 	}
 
@@ -1014,13 +1015,11 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		"ip":          directIps,
 		"outboundTag": "direct",
 	})
-
 	// DNS internal DoT/DoH/TCP resolver dilewatkan ke proxy pilihan
 	dohDnsRule := map[string]any{
-		"type":        "field",
-		"inboundTag":  []string{"dns-internal"},
-		"ip":          []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
-		//"outboundTag": "direct",
+		"type":       "field",
+		"inboundTag": []string{"dns-internal"},
+		"ip":         []string{"1.1.1.1", "1.0.0.1", "8.8.8.8", "8.8.4.4"},
 	}
 	applyGroupTarget(dohDnsRule, pChoice, pChoice, hasBalancer, firstProxy)
 	prefixRules = append(prefixRules, dohDnsRule)
@@ -1031,7 +1030,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		"inboundTag":  []string{"dns-in"},
 		"outboundTag": "dns-out",
 	})
-
 	// Tangkap query DNS port 53 dari mixed-in / tproxy-in ke dns-out
 	prefixRules = append(prefixRules, map[string]any{
 		"type":        "field",
@@ -1039,7 +1037,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		"port":        "53",
 		"outboundTag": "dns-out",
 	})
-
 	// Blokir UDP 443 (QUIC) agar trafik fallback ke TCP TLS
 	prefixRules = append(prefixRules, map[string]any{
 		"type":        "field",
@@ -1047,7 +1044,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		"port":        "443",
 		"outboundTag": "block",
 	})
-
 	rules = append(prefixRules, rules...)
 
 	var cleanRules []any
@@ -1059,30 +1055,42 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		ot, _ := rm["outboundTag"].(string)
 		bt, _ := rm["balancerTag"].(string)
 		if ot == "" && bt == "" {
-			if hasBalancer {
-				rm["balancerTag"] = "balancer-auto"
-			} else if firstProxy != "" {
-				rm["outboundTag"] = firstProxy
-			} else {
-				rm["outboundTag"] = "direct"
-			}
+			applyGroupTarget(rm, pChoice, pChoice, hasBalancer, firstProxy)
 		}
 		cleanRules = append(cleanRules, rm)
 	}
 	routing["rules"] = cleanRules
 
-	delete(doc, "fakedns")
+	doc["fakedns"] = []any{
+		map[string]any{
+			"ipPool":   "198.18.0.0/15",
+			"poolSize": 65535,
+		},
+	}
+	if dnsMap, ok := doc["dns"].(map[string]any); ok {
+		if srvs, ok := dnsMap["servers"].([]any); ok {
+			var newSrvs []any
+			insertedFake := false
+			for _, s := range srvs {
+				newSrvs = append(newSrvs, s)
+				if !insertedFake {
+					newSrvs = append(newSrvs, "fakedns")
+					insertedFake = true
+				}
+			}
+			dnsMap["servers"] = newSrvs
+		}
+	}
 	if inbs, ok := doc["inbounds"].([]any); ok {
 		for _, item := range inbs {
 			if m, ok := item.(map[string]any); ok {
 				if sn, ok := m["sniffing"].(map[string]any); ok {
 					sn["enabled"] = true
-					sn["destOverride"] = []string{"http", "tls", "quic"}
+					sn["destOverride"] = []string{"http", "tls", "quic", "fakedns"}
 				}
 			}
 		}
 	}
-
 	delete(doc, "route")
 	delete(doc, "experimental")
 	delete(doc, "http_clients")
@@ -1091,6 +1099,5 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		"error":    "/tmp/.xbox-xr-rt/error.log",
 		"loglevel": "warning",
 	}
-
 	return outPath, obsList, pChoice, parsedRules, hasGames
 }
