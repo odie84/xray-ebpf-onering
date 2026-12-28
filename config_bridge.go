@@ -200,6 +200,8 @@ func resolveChoice(choice, proxyChoice, firstProxy string) string {
 		return "direct"
 	case "REJECT":
 		return "block"
+	case "":
+		return "direct"
 	default:
 		return eff
 	}
@@ -316,9 +318,8 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		outboundDomains = append(outboundDomains, "full:"+dom)
 	}
 	dnsServers := []any{
-		map[string]any{"address": "https://1.1.1"},
-		map[string]any{"address": "https://8.8.8"},
-		"1.1.1.1",
+    	map[string]any{"address": "https://1.1.1" + "/dns-query"},
+    	map[string]any{"address": "https://8.8.8" + "/dns-query"},
 	}
 	if len(outboundDomains) > 0 {
 		dnsServers = append([]any{
@@ -444,19 +445,28 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	delete(routing, "balancers")
 	delete(doc, "observatory")
 
-	directIps := []string{"1.1.1.1"}
-	if wanDNS != "" && wanDNS != "1.1.1.1" {
-		directIps = append(directIps, wanDNS)
+	directIps := []string{}
+	if wanDNS != "" && wanDNS != "1.1.1.1" && wanDNS != "8.8.8.8" {
+    	directIps = append(directIps, wanDNS)
 	}
 
 	finalRules := []any{
 		map[string]any{"type": "field", "inboundTag": []string{"api"}, "outboundTag": "api"},
 		map[string]any{"type": "field", "inboundTag": []string{"dns-in"}, "outboundTag": "dns-out"},
 		map[string]any{"type": "field", "inboundTag": []string{"tproxy-in", "mixed-in"}, "port": "53", "outboundTag": "dns-out"},
-		map[string]any{"type": "field", "inboundTag": []string{"dns-internal"}, "port": "53", "ip": directIps, "outboundTag": "direct"},
+	}
+	if len(directIps) > 0 {
+		finalRules = append(finalRules, map[string]any{
+			"type":        "field",
+			"inboundTag":  []string{"dns-internal"},
+			"ip":          directIps,
+			"outboundTag": "direct",
+		})
+	}
+	finalRules = append(finalRules,
 		map[string]any{"type": "field", "inboundTag": []string{"dns-internal"}, "outboundTag": activeProxy},
 		map[string]any{"type": "field", "network": "udp", "port": "443", "outboundTag": "block"},
-	}
+	)
 
 	var parsedRules []YacdRule
 	hasGames := false
@@ -492,6 +502,11 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 				rm["outboundTag"] = activeProxy
 			}
 		}
+		
+		if curOut, _ := rm["outboundTag"].(string); curOut == "" {
+    		rm["outboundTag"] = activeProxy
+		}
+
 		finalRules = append(finalRules, rm)
 
 		rType, payload := "Rule", ""
