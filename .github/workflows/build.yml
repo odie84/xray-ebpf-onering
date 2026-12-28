@@ -138,8 +138,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest-cores
-          name: Xray ${{ env.XR_VER }}-ebpf-onering (XHTTP + Native eBPF + OneRing AArch64)
-          body: "Built version: ${{ env.XR_VER }}-ebpf-onering"
+          name: Xray-ebpf-onering (XHTTP + Native eBPF + OneRing AArch64)
+          body: "Built version: "
           files: xray-ebpf-onering-linux-arm64
           draft: false
           prerelease: false
