@@ -376,7 +376,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 			"settings": tproxySet,
 			"sniffing": map[string]any{
 				"enabled":      true,
-				"routeOnly":    true,
+				"routeOnly":    !isEbpf,
 				"destOverride": []string{"http", "tls", "quic"},
 			},
 			"streamSettings": map[string]any{"sockopt": map[string]any{"tproxy": tproxySock}},
