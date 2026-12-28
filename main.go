@@ -191,6 +191,8 @@ func startManagedXray(baseArgs []string, cfgFile string) error {
 		_ = activeCmd.Process.Signal(syscall.SIGTERM)
 		_, _ = activeCmd.Process.Wait()
 	}
+	_ = exec.Command("killall", "-9", "xray-core").Run()
+	
 	var args []string
 	for i := 0; i < len(baseArgs); i++ {
 		if (baseArgs[i] == "-c" || baseArgs[i] == "-config" || baseArgs[i] == "--config") && i+1 < len(baseArgs) {
