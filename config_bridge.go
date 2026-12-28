@@ -364,12 +364,6 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	}
 
 	isEbpf := strings.Contains(strings.ToLower(filepath.Base(os.Args[0])), "ebpf") || os.Getenv("XRAY_EBPF") == "1"
-	if isEbpf {
-		// tcx_lan_ingress me-rewrite daddr ke lan_ip (10.10.10.1:9898) -> wajib 0.0.0.0, tproxy off, routeOnly false
-		tproxyListen, tproxySock = "0.0.0.0", "off"
-		tproxySet = map[string]any{"address": "127.0.0.1", "port": 443, "network": "tcp,udp", "followRedirect": false}
-	}
-
 	inboundsList := []any{
 		map[string]any{
 			"tag":            "dns-in",
