@@ -364,7 +364,7 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 	tproxySet := map[string]any{"network": "tcp,udp", "followRedirect": true}
 	if isEbpf {
 		tproxyListen, tproxySock = "0.0.0.0", "off"
-		tproxySet = map[string]any{"address": "1.1.1.1", "port": 443, "network": "tcp,udp", "followRedirect": false}
+		tproxySet = map[string]any{"network": "tcp,udp", "followRedirect": false}
 	}
 
 	doc["inbounds"] = []any{
