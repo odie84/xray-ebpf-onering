@@ -290,9 +290,17 @@ func buildRuntimeConfig(origPath string, forcedTag string) (string, []OutboundIn
 		validTagSet[t] = true
 	}
 
+	stateFile := "/etc/xbox/xray/.selected_proxy"
 	groupMu.Lock()
 	if forcedTag != "" {
 		proxyNow = forcedTag
+		_ = os.WriteFile(stateFile, []byte(forcedTag), 0644)
+	} else if proxyNow == "" {
+		if saved, err := os.ReadFile(stateFile); err == nil {
+			if s := strings.TrimSpace(string(saved)); s != "" {
+				proxyNow = s
+			}
+		}
 	}
 	if proxyNow == "" || proxyNow == "AUTO" || (proxyNow != "DIRECT" && proxyNow != "REJECT" && !validTagSet[proxyNow]) {
 		proxyNow = firstProxy
