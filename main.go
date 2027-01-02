@@ -192,6 +192,7 @@ func startManagedXray(baseArgs []string, cfgFile string) error {
 		_, _ = activeCmd.Process.Wait()
 	}
 	_ = exec.Command("killall", "-9", "xray-core").Run()
+	flushEbpfSessions()
 
 	var args []string
 	for i := 0; i < len(baseArgs); i++ {
