@@ -763,7 +763,7 @@ func startYacdBridge(xrayArgs []string) {
 					switch rest {
 					case "GLOBAL":
 						globalNow = body.Name
-						if body.Name != "Proxy" {
+						if body.Name != "Proxy" && body.Name != "Region" && body.Name != "Google" && body.Name != "Games" {
 							proxyNow = body.Name
 						}
 					case "Region":
