@@ -483,3 +483,23 @@ func stopNativeEbpf() {
 	}
 	bpfMu.Unlock()
 }
+
+func flushEbpfSessions() {
+	bpfMu.RLock()
+	coll := bpfColl
+	bpfMu.RUnlock()
+	if coll == nil || coll.Maps["nat_map"] == nil {
+		return
+	}
+	var key natKey
+	var nextKey natKey
+	for {
+		err := coll.Maps["nat_map"].NextKey(&key, &nextKey)
+		if err != nil {
+			break
+		}
+		_ = coll.Maps["nat_map"].Delete(&nextKey)
+		key = nextKey
+	}
+}
+
